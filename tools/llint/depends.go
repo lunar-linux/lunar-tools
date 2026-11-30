@@ -82,6 +82,16 @@ func LintDepends(filePath string, opts LintOptions) LintResult {
 			// optional_depends and optional_depends_one_of accept quoted
 			// flag arguments where $(…) is legitimate (e.g. pkg-config).
 			hasQuotedArgs := fn == "optional_depends" || fn == "optional_depends_one_of"
+			if fn == "optional_depends" {
+				if msg := checkOptionalDependsArgs(trimmed); msg != "" {
+					result.Errors = append(result.Errors, LintError{
+						File:    file,
+						Line:    ll.lineNum,
+						Message: msg,
+						Fixable: false,
+					})
+				}
+			}
 			if hasQuotedArgs {
 				if hasUnquotedSubstitution(trimmed) {
 					result.Errors = append(result.Errors, LintError{
@@ -126,6 +136,72 @@ func matchedFunction(line string) string {
 		}
 	}
 	return ""
+}
+
+// checkOptionalDependsArgs checks the argument count and the default answer
+// of an optional_depends call: module, enable opts, disable opts, description
+// and an optional default (y or n). lunar passes the 5th argument to query()
+// as the default answer, and query() only accepts y or n. A stray word shifts
+// the description into that slot (graphviz once had `"--disable-java" i\`),
+// and without a terminal lin then asks the same question forever.
+func checkOptionalDependsArgs(line string) string {
+	args := shellWords(line)[1:]
+	if len(args) > 5 {
+		return fmt.Sprintf("optional_depends has %d arguments, at most 5 allowed (module, enable opts, disable opts, description, default): look for a stray word or a missing quote", len(args))
+	}
+	if len(args) == 5 {
+		switch args[4] {
+		case "y", "n", "Y", "N", "":
+		default:
+			return fmt.Sprintf("optional_depends default answer (5th argument) must be y or n, got %q", args[4])
+		}
+	}
+	return ""
+}
+
+// shellWords splits a logical DEPENDS line into words the way bash does for
+// these simple calls: whitespace separates words, double and single quotes
+// group, and a backslash escapes the next character. Variables are not
+// expanded, so "${PROBLEM_COLOR}" stays part of its word.
+func shellWords(line string) []string {
+	var words []string
+	var cur strings.Builder
+	inWord := false
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote == '"' && i+1 < len(line) {
+				i++
+				cur.WriteByte(line[i])
+			} else {
+				cur.WriteByte(c)
+			}
+		case c == '"' || c == '\'':
+			quote = c
+			inWord = true
+		case c == '\\' && i+1 < len(line):
+			i++
+			cur.WriteByte(line[i])
+			inWord = true
+		case c == ' ' || c == '\t':
+			if inWord {
+				words = append(words, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			cur.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		words = append(words, cur.String())
+	}
+	return words
 }
 
 // hasUnquotedSubstitution reports whether line contains $( or ` outside of
