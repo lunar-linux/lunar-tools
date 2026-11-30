@@ -275,3 +275,54 @@ depends zlib
 		}
 	}
 }
+
+func TestDependsOptionalDependsArgs(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{"four args", `optional_depends curl "" "" "for curl"` + "\n", ""},
+		{"default y", `optional_depends curl "--with-curl" "" "for curl" y` + "\n", ""},
+		{"default quoted n", `optional_depends gts "--with-gts" "--without-gts" "for 3D surface support" "n"` + "\n", ""},
+		{"default empty", `optional_depends curl "" "" "for curl" ""` + "\n", ""},
+		{"color variable in description", `optional_depends swig "" "--disable-swig" "for swig,${PROBLEM_COLOR} say yes${DEFAULT_COLOR}"` + "\n", ""},
+		{"quoted continuation", "optional_depends devil \"--with-devil --with-devillibdir=/usr/lib/ \\\n                       --with-devilincludedir=/usr/include/IL/\" \"\" \\\n                       \"for more formats\"\n", ""},
+		{"stray word (graphviz)", "optional_depends %JAVA_SDK \"--enable-java=yes\" \\\n                 \"--disable-java\" i\\\n                 \"for java bindings support\" \"n\"\n", "6 arguments"},
+		{"description as default", `optional_depends foo "" "" "for foo" "yes please"` + "\n", "must be y or n"},
+		{"missing quote splits description", `optional_depends foo "" "" for foo support` + "\n", "6 arguments"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			result := LintDepends(writeTempDepends(t, c.content), LintOptions{})
+			if c.wantErr == "" {
+				for _, e := range result.Errors {
+					t.Errorf("unexpected error: %s", e)
+				}
+				return
+			}
+			found := false
+			for _, e := range result.Errors {
+				if strings.Contains(e.Message, c.wantErr) {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("expected an error containing %q, got %v", c.wantErr, result.Errors)
+			}
+		})
+	}
+}
+
+func TestShellWords(t *testing.T) {
+	got := shellWords(`optional_depends a "b c" '' "d \"e\"" f\ g`)
+	want := []string{"optional_depends", "a", "b c", "", `d "e"`, "f g"}
+	if len(got) != len(want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("word %d: got %q, want %q", i, got[i], want[i])
+		}
+	}
+}
