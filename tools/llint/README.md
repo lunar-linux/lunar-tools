@@ -20,8 +20,9 @@ llint --path <module-dir>
 ### Exit Codes
 
 - `0` — No errors found
-- `1` — Lint errors found
+- `1` — Lint errors found (review findings may be present too)
 - `2` — Usage error (bad arguments, missing config, module not found)
+- `3` — No errors, but findings that need a careful review (see [Build scripts](#build-scripts))
 
 ## Module Resolution
 
@@ -65,12 +66,27 @@ Configuration is loaded from `/etc/lunar/config`, with `/etc/lunar/local/config`
 | Allowed functions only | No      | Only `depends`, `optional_depends`, `optional_depends_requires`, `optional_depends_one_of`              |
 | No bash logic          | No      | `if`/`case`/`for`/`while`, test expressions, variable assignments, command substitutions are all errors |
 
+### Build scripts
+
+`PRE_BUILD`, `BUILD`, `POST_BUILD`, `POST_INSTALL` and their `.$PLATFORM`
+variants are checked for commands that need a careful review. These findings
+fail the run (exit code 3), so a PR can't be merged without someone looking
+at them; CI marks such PRs with a label.
+
+| Check            | Description                                                                                                                                                                                                                    |
+|------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Tree copied to / | `cp`/`rsync` of a glob, `.`, a variable or a `bin`/`sbin`/`lib*` directory onto `/`, `cpio -p … /`, or `tar -x -C /`. On merged /usr this fails on, or replaces, the `/bin`, `/lib` and `/sbin` symlinks. Use lunar's `install_destdir <dir>` after `prepare_install` instead. |
+
+Copying a named directory such as `usr` or `etc` onto `/` is fine. Heredoc
+bodies, comments and quoted strings are not checked.
+
 ## Output Format
 
 ```
 module/DETAILS:3: error: '=' not aligned (expected column 16, found 10)
 module/DETAILS:3: warning: SOURCE_VFY is not defined (recommended)
 module/DEPENDS:14: error: disallowed bash logic: 'if'
+module/BUILD:42: review: cp copies a tree onto / (...)
 ```
 
 ## Build

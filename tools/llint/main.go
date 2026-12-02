@@ -84,12 +84,20 @@ func main() {
 		result.Merge(LintDepends(dependsPath, opts))
 	}
 
+	for _, p := range ScriptFilePaths(moduleDir) {
+		result.Merge(LintScript(p))
+	}
+
 	for _, msg := range result.FixedMsgs {
 		fmt.Println(msg)
 	}
 
 	for _, e := range result.Errors {
 		fmt.Println(e)
+	}
+
+	for _, r := range result.Reviews {
+		fmt.Println(r.ReviewString())
 	}
 
 	for _, w := range result.Warnings {
@@ -102,5 +110,9 @@ func main() {
 
 	if result.HasErrors() {
 		os.Exit(1)
+	}
+
+	if result.HasReviews() {
+		os.Exit(3)
 	}
 }
