@@ -119,7 +119,6 @@ release: build-tools
 	$(eval TMPDIR := $(shell mktemp -d))
 	git archive --format=tar --prefix=lunar-tools-$(VERSION)/ HEAD | tar -C $(TMPDIR) -xf -
 	rm -rf $(TMPDIR)/lunar-tools-$(VERSION)/.github
-	find $(TMPDIR)/lunar-tools-$(VERSION)/tools -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name '.gitignore' | xargs rm -f
 	@for moddir in $(GO_TOOLS); do \
 	    tool=$$(basename "$$moddir") ; \
 	    cp "$$moddir$$tool" "$(TMPDIR)/lunar-tools-$(VERSION)/$$moddir" ; \
