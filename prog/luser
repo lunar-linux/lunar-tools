@@ -17,8 +17,8 @@ exec_command() {
                   --yesno "Do you want to execute the following command?\n\"$@\""\
                   8 50`
   if [ "$?" == "0" ] ; then
-    TMP_OUTPUT=$(temp_create "command-output")
-    TMP_COMMAND=$(temp_create "command")
+    temp_create TMP_OUTPUT "command-output"
+    temp_create TMP_COMMAND "command"
     echo -e "Output of \"$@\" :\n===============\n" > $TMP_OUTPUT
     echo "$@" > $TMP_COMMAND
     $SHELL $TMP_COMMAND >> $TMP_OUTPUT 2>&1
@@ -434,7 +434,7 @@ del_user_submenu() {
 	       "User" "Remove user name only but leave files owned by $UNM"`
   case "$choice" in
     Full)
-      TMP_FILELIST=$(temp_create "filelist")
+      temp_create TMP_FILELIST "filelist"
       find / -user $UNM | sort > $TMP_FILELIST
       result=`$DIALOG --title " Files scheduled for deletion " \
               --textbox "$TMP_FILELIST"              \
@@ -455,7 +455,7 @@ del_user_submenu() {
       temp_destroy $TMP_FILELIST
       ;;
     Home-owned)
-      TMP_FILELIST=$(temp_create "filelist")
+      temp_create TMP_FILELIST "filelist"
       find $HME -user $UNM | sort > $TMP_FILELIST
       result=`$DIALOG --title " Files scheduled for deletion " \
               --textbox "$TMP_FILELIST"              \
