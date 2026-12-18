@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -324,5 +325,235 @@ func TestShellWords(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("word %d: got %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+// dupErrors returns the duplicate findings of a lint result.
+func dupErrors(r LintResult) []LintError {
+	var out []LintError
+	for _, e := range r.Errors {
+		if strings.Contains(e.Message, "duplicate") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func TestDependsDuplicates(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		// want lists "line:fixable" for each duplicate finding, in order.
+		want []string
+		// fixed is the file after --fix; empty means it must be unchanged.
+		fixed string
+	}{
+		{
+			name:    "exact depends",
+			content: "depends foo\ndepends bar\ndepends foo\n",
+			want:    []string{"3:true"},
+			fixed:   "depends foo\ndepends bar\n",
+		},
+		{
+			name:    "repeated three times (kwin)",
+			content: "depends knighttime\ndepends kdecoration\ndepends knighttime\ndepends kdecoration\ndepends knighttime\n",
+			want:    []string{"3:true", "4:true", "5:true"},
+			fixed:   "depends knighttime\ndepends kdecoration\n",
+		},
+		{
+			name:    "depends with flags",
+			content: "depends foo \"--with-foo\" \"--without-foo\"\ndepends foo \"--with-foo\" \"--without-foo\"\n",
+			want:    []string{"2:true"},
+			fixed:   "depends foo \"--with-foo\" \"--without-foo\"\n",
+		},
+		{
+			name: "multiline duplicate of a one-line call",
+			content: "optional_depends curl \"--with-curl\" \"\" \"for curl\" y\n" +
+				"depends zlib\n" +
+				"optional_depends curl \\\n" +
+				"                 \"--with-curl\" \\\n" +
+				"                 \"\" \\\n" +
+				"                 \"for curl\" y\n" +
+				"depends bzip2\n",
+			want:  []string{"3:true"},
+			fixed: "optional_depends curl \"--with-curl\" \"\" \"for curl\" y\ndepends zlib\ndepends bzip2\n",
+		},
+		{
+			name: "one-line duplicate of a multiline call",
+			content: "optional_depends curl \\\n" +
+				"                 \"--with-curl\" \"\" \\\n" +
+				"                 \"for curl\"\n" +
+				"optional_depends curl \"--with-curl\" \"\" \"for curl\"\n",
+			want:  []string{"4:true"},
+			fixed: "optional_depends curl \\\n                 \"--with-curl\" \"\" \\\n                 \"for curl\"\n",
+		},
+		{
+			name:    "quoting and spacing do not matter",
+			content: "optional_depends curl \"--with-curl\"   \"\" \"for curl\"\noptional_depends 'curl' --with-curl '' 'for curl'\n",
+			want:    []string{"2:true"},
+			fixed:   "optional_depends curl \"--with-curl\"   \"\" \"for curl\"\n",
+		},
+		{
+			name:    "trailing comment does not matter",
+			content: "depends foo # needed at runtime\ndepends foo\n",
+			want:    []string{"2:true"},
+			fixed:   "depends foo # needed at runtime\n",
+		},
+		{
+			name:    "conflicting optional_depends (postgresql)",
+			content: "optional_depends Linux-PAM \"--with-pam\" \"\" \"for user authentication\"\ndepends zlib\noptional_depends Linux-PAM \"--with-pam\" \"\" \"build with PAM support\"\n",
+			want:    []string{"1:false", "3:false"},
+		},
+		{
+			name:    "conflict blocks fixing the exact pair too",
+			content: "depends foo\ndepends foo\ndepends foo \"--with-foo\" \"\"\n",
+			want:    []string{"1:false", "2:false", "3:false"},
+		},
+		{
+			name:    "differing default answer is a conflict",
+			content: "optional_depends foo \"\" \"\" \"for foo\"\noptional_depends foo \"\" \"\" \"for foo\" y\n",
+			want:    []string{"1:false", "2:false"},
+		},
+		{
+			name:    "requires repeated exactly",
+			content: "optional_depends_requires curl curl-dev\noptional_depends_requires curl \\\n  curl-dev\n",
+			want:    []string{"2:true"},
+			fixed:   "optional_depends_requires curl curl-dev\n",
+		},
+		{
+			name:    "requires same leader, other followers",
+			content: "optional_depends_requires curl curl-dev\noptional_depends_requires curl nghttp2\n",
+		},
+		{
+			name: "one_of triplets repeated across lines",
+			content: "optional_depends_one_of \"TLS\" @openssl \"--with-openssl\" \"\" gnutls \"--with-gnutls\" \"\"\n" +
+				"optional_depends_one_of \"TLS\" \\\n" +
+				"  @openssl \"--with-openssl\" \"\" \\\n" +
+				"  gnutls   \"--with-gnutls\"  \"\"\n",
+			want:  []string{"2:true"},
+			fixed: "optional_depends_one_of \"TLS\" @openssl \"--with-openssl\" \"\" gnutls \"--with-gnutls\" \"\"\n",
+		},
+		{
+			name:    "one_of same members, other flags",
+			content: "optional_depends_one_of \"TLS\" openssl \"--with-openssl\" \"\" gnutls \"--with-gnutls\" \"\"\noptional_depends_one_of \"TLS\" @gnutls \"--with-gnutls\" \"\" openssl \"--with-openssl\" \"\"\n",
+			want:    []string{"1:false", "2:false"},
+		},
+		{
+			name:    "one_of other members",
+			content: "optional_depends_one_of \"TLS\" openssl \"\" \"\" gnutls \"\" \"\"\noptional_depends_one_of \"TLS\" openssl \"\" \"\" mbedtls \"\" \"\"\n",
+		},
+		{
+			name:    "not checked while bash logic remains (hexchat)",
+			content: "if module_installed luajit; then\n  optional_depends lua \"-Dlua=luajit\" \"\" \"for lua\"\nelse\n  optional_depends lua \"-Dlua=lua\" \"\" \"for lua\"\nfi\ndepends foo\ndepends foo\n",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := writeTempDepends(t, c.content)
+			var got []string
+			for _, e := range dupErrors(LintDepends(path, LintOptions{})) {
+				got = append(got, fmt.Sprintf("%d:%t", e.Line, e.Fixable))
+			}
+			if strings.Join(got, " ") != strings.Join(c.want, " ") {
+				t.Fatalf("duplicate findings: got %v, want %v", got, c.want)
+			}
+
+			result := LintDepends(path, LintOptions{Fix: true, Verbose: true})
+			data, _ := os.ReadFile(path)
+			want := c.fixed
+			if want == "" {
+				want = c.content
+			}
+			if string(data) != want {
+				t.Errorf("after fix:\n%s\nwant:\n%s", data, want)
+			}
+			if c.fixed != "" {
+				if !result.Fixed || len(result.FixedMsgs) != len(c.want) {
+					t.Errorf("Fixed=%v FixedMsgs=%v", result.Fixed, result.FixedMsgs)
+				}
+				if left := dupErrors(result); len(left) != 0 {
+					t.Errorf("duplicates left after fix: %v", left)
+				}
+			} else if result.Fixed {
+				t.Errorf("nothing fixable, but Fixed is set")
+			}
+		})
+	}
+}
+
+func TestShellWordsComment(t *testing.T) {
+	got := shellWords(`depends foo#bar "a # b" # trailing comment`)
+	want := []string{"depends", "foo#bar", "a # b"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestDependsRequiredAndOptional(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    []int // lines reported
+	}{
+		{"depends then optional_depends", "depends foo\ndepends bar\noptional_depends foo \"--with-foo\" \"\" \"for foo\"\n", []int{1, 3}},
+		{"optional_depends then depends", "optional_depends foo \"--with-foo\" \"\" \"for foo\"\ndepends foo\n", []int{1, 2}},
+		{"multiline optional_depends", "depends foo\noptional_depends foo \\\n  \"--with-foo\" \"\" \\\n  \"for foo\"\n", []int{1, 2}},
+		{"alias", "depends %MYSQL\noptional_depends %MYSQL \"\" \"\" \"for mysql\"\n", []int{1, 2}},
+		{"different modules", "depends foo\noptional_depends bar \"\" \"\" \"for bar\"\n", nil},
+		{"one_of member", "depends foo\noptional_depends_one_of \"x\" bar \"\" \"\" foo \"\" \"\"\n", []int{1, 2}},
+		{"one_of default member", "optional_depends_one_of \"x\" @foo \"\" \"\" bar \"\" \"\"\ndepends foo\n", []int{1, 2}},
+		{"one_of multiline", "depends foo\noptional_depends_one_of \"x\" \\\n  bar \"\" \"\" \\\n  foo \"--foo\" \"\"\n", []int{1, 2}},
+		{"one_of description is not a member", "depends foo\noptional_depends_one_of foo bar \"\" \"\" baz \"\" \"\"\n", nil},
+		{"one_of flag is not a member", "depends foo\noptional_depends_one_of \"x\" bar foo \"\" baz \"\" \"\"\n", nil},
+		{"one_of member also optional_depends", "optional_depends foo \"\" \"\" \"for foo\"\noptional_depends_one_of \"x\" foo \"\" \"\" bar \"\" \"\"\n", nil},
+		{"both kinds of optional", "depends foo\noptional_depends foo \"\" \"\" \"for foo\"\noptional_depends_one_of \"x\" foo \"\" \"\" bar \"\" \"\"\n", []int{1, 2, 3}},
+		{"not checked while bash logic remains", "if true; then\n  depends foo\nelse\n  optional_depends foo \"\" \"\" \"for foo\"\nfi\n", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := writeTempDepends(t, c.content)
+			var got []int
+			for _, e := range LintDepends(path, LintOptions{}).Errors {
+				if strings.Contains(e.Message, "both a required") {
+					if e.Fixable {
+						t.Errorf("should not be fixable: %s", e)
+					}
+					got = append(got, e.Line)
+				}
+			}
+			if fmt.Sprint(got) != fmt.Sprint(c.want) {
+				t.Fatalf("lines: got %v, want %v", got, c.want)
+			}
+
+			// --fix must leave the file alone.
+			result := LintDepends(path, LintOptions{Fix: true})
+			data, _ := os.ReadFile(path)
+			if string(data) != c.content || result.Fixed {
+				t.Errorf("fix changed the file (Fixed=%v):\n%s", result.Fixed, data)
+			}
+		})
+	}
+}
+
+func TestDependsRequiredAndOptionalMessage(t *testing.T) {
+	content := "depends foo\noptional_depends foo \"\" \"\" \"for foo\"\noptional_depends_one_of \"x\" foo \"\" \"\" bar \"\" \"\"\n"
+	result := LintDepends(writeTempDepends(t, content), LintOptions{})
+	want := "foo is both a required (depends, line 1) and an optional (optional_depends, line 2; optional_depends_one_of, line 3) dependency: keep only one"
+	if len(result.Errors) == 0 || result.Errors[0].Message != want {
+		t.Errorf("got %v, want %q", result.Errors, want)
+	}
+}
+
+func TestDependsRequiredAndOptionalWithDuplicate(t *testing.T) {
+	// The exact duplicate is fixed; the depends/optional_depends clash stays.
+	content := "depends foo\ndepends foo\noptional_depends foo \"\" \"\" \"for foo\"\n"
+	path := writeTempDepends(t, content)
+	result := LintDepends(path, LintOptions{Fix: true})
+	data, _ := os.ReadFile(path)
+	if want := "depends foo\noptional_depends foo \"\" \"\" \"for foo\"\n"; string(data) != want {
+		t.Errorf("after fix:\n%s\nwant:\n%s", data, want)
+	}
+	if !result.Fixed || len(result.Errors) != 2 || !strings.Contains(result.Errors[0].Message, "line 1) and an optional (optional_depends, line 2)") {
+		t.Errorf("Fixed=%v Errors=%v", result.Fixed, result.Errors)
 	}
 }

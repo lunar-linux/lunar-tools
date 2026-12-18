@@ -65,6 +65,17 @@ Configuration is loaded from `/etc/lunar/config`, with `/etc/lunar/local/config`
 |------------------------|---------|---------------------------------------------------------------------------------------------------------|
 | Allowed functions only | No      | Only `depends`, `optional_depends`, `optional_depends_requires`, `optional_depends_one_of`              |
 | No bash logic          | No      | `if`/`case`/`for`/`while`, test expressions, variable assignments, command substitutions are all errors |
+| Duplicate calls        | Partial | The same dependency declared twice. Exact duplicates are removed (the first is kept); different arguments are a conflict to resolve by hand |
+| Required and optional  | No      | A module given to `depends` and also to `optional_depends` or as an `optional_depends_one_of` member. Both write the same dependency record, so the optional flags are lost, the one_of choice is pointless, or the required module ends up recorded as off. Keep only one |
+
+Duplicates are compared by their arguments after shell parsing, so a call
+split over several lines with `\` matches the same call written on one line,
+and quoting or spacing differences do not count. `depends` and
+`optional_depends` are matched by dependency module, `optional_depends_one_of`
+by its set of members, and `optional_depends_requires` only when the whole call
+repeats (two calls for one leader with different followers are both honoured).
+Neither check runs while the file still contains bash logic, since the same
+module in two branches of an `if` is not a duplicate.
 
 ### Build scripts
 

@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -23,24 +25,19 @@ var disallowedKeywords = []string{
 	"function",
 }
 
-// LintDepends checks a DEPENDS file for disallowed constructs.
-func LintDepends(filePath string, opts LintOptions) LintResult {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return LintResult{Errors: []LintError{{File: filePath, Line: 0, Message: err.Error()}}}
-	}
+// dependsLine is one logical line of a DEPENDS file: physical lines joined
+// across trailing-backslash continuations. lineNum and endLine are the first
+// and last physical line numbers (1-based) it spans.
+type dependsLine struct {
+	text    string
+	lineNum int
+	endLine int
+}
 
-	file := baseFileName(filePath)
-	rawLines := strings.Split(string(data), "\n")
-
-	// Join continuation lines (lines ending with \) into logical lines,
-	// tracking the starting line number of each logical line.
-	type logicalLine struct {
-		text    string
-		lineNum int
-	}
-
-	var logical []logicalLine
+// parseDependsLines joins continuation lines (lines ending with \) into
+// logical lines, keeping the physical line span of each.
+func parseDependsLines(rawLines []string) []dependsLine {
+	var logical []dependsLine
 	var current strings.Builder
 	startLine := 0
 
@@ -56,16 +53,32 @@ func LintDepends(filePath string, opts LintOptions) LintResult {
 			current.WriteByte(' ')
 		} else {
 			current.WriteString(line)
-			logical = append(logical, logicalLine{text: current.String(), lineNum: startLine})
+			logical = append(logical, dependsLine{text: current.String(), lineNum: startLine, endLine: i + 1})
 			current.Reset()
 		}
 	}
 	// Handle unterminated continuation
 	if current.Len() > 0 {
-		logical = append(logical, logicalLine{text: current.String(), lineNum: startLine})
+		logical = append(logical, dependsLine{text: current.String(), lineNum: startLine, endLine: len(rawLines)})
+	}
+	return logical
+}
+
+// LintDepends checks a DEPENDS file for disallowed constructs and duplicate
+// calls, and with opts.Fix removes exact duplicates.
+func LintDepends(filePath string, opts LintOptions) LintResult {
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return LintResult{Errors: []LintError{{File: filePath, Line: 0, Message: err.Error()}}}
 	}
 
+	file := baseFileName(filePath)
+	rawLines := strings.Split(string(data), "\n")
+	logical := parseDependsLines(rawLines)
+
 	var result LintResult
+	var calls []dependsCall
+	hasLogic := false
 
 	for _, ll := range logical {
 		trimmed := strings.TrimSpace(ll.text)
@@ -77,6 +90,7 @@ func LintDepends(filePath string, opts LintOptions) LintResult {
 
 		fn := matchedFunction(trimmed)
 		if fn != "" {
+			calls = append(calls, dependsCall{fn: fn, args: shellWords(trimmed)[1:], line: ll})
 			// depends and optional_depends_requires take plain module
 			// names — command substitutions are never valid there.
 			// optional_depends and optional_depends_one_of accept quoted
@@ -115,6 +129,7 @@ func LintDepends(filePath string, opts LintOptions) LintResult {
 		}
 
 		// Determine what kind of disallowed construct this is
+		hasLogic = true
 		msg := identifyViolation(trimmed)
 		result.Errors = append(result.Errors, LintError{
 			File:    file,
@@ -124,7 +139,256 @@ func LintDepends(filePath string, opts LintOptions) LintResult {
 		})
 	}
 
-	return result
+	// With bash logic in the file the same call may sit in two branches of
+	// an if/else, which is not a duplicate. Removing one would change what
+	// the file does, so duplicates are only checked once the logic is gone.
+	if hasLogic {
+		return result
+	}
+
+	dupErrs, drop := checkDependsDuplicates(file, calls)
+	dupErrs = append(dupErrs, checkRequiredAndOptional(file, calls)...)
+	sort.SliceStable(dupErrs, func(i, j int) bool { return dupErrs[i].Line < dupErrs[j].Line })
+	result.Errors = append(result.Errors, dupErrs...)
+
+	if !opts.Fix || len(drop) == 0 {
+		return result
+	}
+
+	removed := make(map[int]bool)
+	for _, ll := range drop {
+		for n := ll.lineNum; n <= ll.endLine; n++ {
+			removed[n] = true
+		}
+	}
+	kept := make([]string, 0, len(rawLines))
+	for i, line := range rawLines {
+		if !removed[i+1] {
+			kept = append(kept, line)
+		}
+	}
+	if err := os.WriteFile(filePath, []byte(strings.Join(kept, "\n")), 0644); err != nil {
+		result.Errors = append(result.Errors, LintError{
+			File: file, Line: 0, Message: fmt.Sprintf("failed to write fix: %v", err),
+		})
+		return result
+	}
+
+	// Re-lint the fixed file to report only what is left
+	remaining := LintDepends(filePath, LintOptions{MaxLineLength: opts.MaxLineLength})
+	remaining.Fixed = true
+	if opts.Verbose {
+		for _, e := range result.Errors {
+			if e.Fixable {
+				remaining.FixedMsgs = append(remaining.FixedMsgs,
+					fmt.Sprintf("%s:%d: fixed: %s", e.File, e.Line, e.Message))
+			}
+		}
+	}
+	return remaining
+}
+
+// checkRequiredAndOptional reports modules given to depends and also offered
+// as optional, by optional_depends or as an optional_depends_one_of member.
+// lunar records one status per module and dependency, so the two fight over
+// it. With optional_depends, depends always ends up owning it: run first,
+// optional_depends sees the dependency is already on and records nothing; run
+// after, depends replaces the record. Either way the configure flags of the
+// optional_depends are never passed. With optional_depends_one_of, a member
+// that is already on is picked without asking, so the choice is pointless,
+// and if an earlier member is picked the required module is recorded as off.
+// The author has to pick one, so this is not fixable.
+func checkRequiredAndOptional(file string, calls []dependsCall) []LintError {
+	type use struct {
+		fn    string
+		lines []int
+	}
+	required := make(map[string][]int)
+	optional := make(map[string][]*use) // per module, in order of first use per function
+	var order []string
+	seen := make(map[string]bool)
+
+	addOptional := func(mod, fn string, line int) {
+		for _, u := range optional[mod] {
+			if u.fn == fn {
+				u.lines = append(u.lines, line)
+				return
+			}
+		}
+		optional[mod] = append(optional[mod], &use{fn: fn, lines: []int{line}})
+	}
+	note := func(mod string) {
+		if !seen[mod] {
+			seen[mod] = true
+			order = append(order, mod)
+		}
+	}
+
+	for _, c := range calls {
+		if len(c.args) == 0 {
+			continue
+		}
+		switch c.fn {
+		case "depends":
+			required[c.args[0]] = append(required[c.args[0]], c.line.lineNum)
+			note(c.args[0])
+		case "optional_depends":
+			addOptional(c.args[0], c.fn, c.line.lineNum)
+			note(c.args[0])
+		case "optional_depends_one_of":
+			members := make(map[string]bool)
+			for i := 1; i < len(c.args); i += 3 {
+				mod := strings.TrimPrefix(c.args[i], "@")
+				if members[mod] {
+					continue
+				}
+				members[mod] = true
+				addOptional(mod, c.fn, c.line.lineNum)
+				note(mod)
+			}
+		}
+	}
+
+	var errs []LintError
+	for _, mod := range order {
+		req, opt := required[mod], optional[mod]
+		if len(req) == 0 || len(opt) == 0 {
+			continue
+		}
+		var optDesc []string
+		lines := slices.Clone(req)
+		for _, u := range opt {
+			optDesc = append(optDesc, fmt.Sprintf("%s, line %s", u.fn, joinInts(u.lines)))
+			lines = append(lines, u.lines...)
+		}
+		msg := fmt.Sprintf("%s is both a required (depends, line %s) and an optional (%s) dependency: keep only one",
+			mod, joinInts(req), strings.Join(optDesc, "; "))
+		slices.Sort(lines)
+		for _, n := range slices.Compact(lines) {
+			errs = append(errs, LintError{File: file, Line: n, Message: msg, Fixable: false})
+		}
+	}
+	return errs
+}
+
+func joinInts(ns []int) string {
+	s := make([]string, len(ns))
+	for i, n := range ns {
+		s[i] = fmt.Sprint(n)
+	}
+	return strings.Join(s, ", ")
+}
+
+// dependsCall is one call to an allowed DEPENDS function, with its arguments
+// split into shell words.
+type dependsCall struct {
+	fn   string
+	args []string
+	line dependsLine
+}
+
+// dependsKey returns what makes two calls the same declaration, and a label
+// for messages. lunar records one status per module and dependency, so
+// depends and optional_depends are keyed by the dependency;
+// optional_depends_one_of by its set of members. optional_depends_requires
+// calls only add followers, so two calls for one leader are both honoured and
+// only a repeat of the whole call is a duplicate. ok is false for a call
+// without arguments.
+func dependsKey(c dependsCall) (key, label string, ok bool) {
+	if len(c.args) == 0 {
+		return "", "", false
+	}
+	switch c.fn {
+	case "depends", "optional_depends":
+		return c.fn + "\x00" + c.args[0], c.fn + " " + c.args[0], true
+	case "optional_depends_requires":
+		return c.fn + "\x00" + strings.Join(normalizedArgs(c.args), "\x00"), c.fn + " " + c.args[0], true
+	case "optional_depends_one_of":
+		var members []string
+		for i := 1; i < len(c.args); i += 3 {
+			members = append(members, strings.TrimPrefix(c.args[i], "@"))
+		}
+		sort.Strings(members)
+		return c.fn + "\x00" + strings.Join(members, "\x00"), c.fn + " (" + strings.Join(members, ", ") + ")", true
+	}
+	return "", "", false
+}
+
+// normalizedArgs collapses runs of whitespace inside each argument, so a
+// quoted flag string wrapped across lines compares equal to the same string
+// written on one line.
+func normalizedArgs(args []string) []string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		out[i] = strings.Join(strings.Fields(a), " ")
+	}
+	return out
+}
+
+// checkDependsDuplicates reports calls that declare the same dependency more
+// than once. When every occurrence has the same arguments the later ones are
+// fixable and returned in drop; when the arguments differ every occurrence is
+// reported and nothing is dropped, since only the author knows which is right.
+func checkDependsDuplicates(file string, calls []dependsCall) (errs []LintError, drop []dependsLine) {
+	type group struct {
+		label string
+		calls []dependsCall
+	}
+	groups := make(map[string]*group)
+	var order []string
+	for _, c := range calls {
+		key, label, ok := dependsKey(c)
+		if !ok {
+			continue
+		}
+		g, seen := groups[key]
+		if !seen {
+			g = &group{label: label}
+			groups[key] = g
+			order = append(order, key)
+		}
+		g.calls = append(g.calls, c)
+	}
+
+	for _, key := range order {
+		g := groups[key]
+		if len(g.calls) < 2 {
+			continue
+		}
+		first := normalizedArgs(g.calls[0].args)
+		allSame := true
+		for _, c := range g.calls[1:] {
+			if !slices.Equal(normalizedArgs(c.args), first) {
+				allSame = false
+				break
+			}
+		}
+		if allSame {
+			for _, c := range g.calls[1:] {
+				errs = append(errs, LintError{
+					File:    file,
+					Line:    c.line.lineNum,
+					Message: fmt.Sprintf("duplicate %s (same arguments as line %d)", g.label, g.calls[0].line.lineNum),
+					Fixable: true,
+				})
+				drop = append(drop, c.line)
+			}
+			continue
+		}
+		var lineNums []string
+		for _, c := range g.calls {
+			lineNums = append(lineNums, fmt.Sprint(c.line.lineNum))
+		}
+		for _, c := range g.calls {
+			errs = append(errs, LintError{
+				File:    file,
+				Line:    c.line.lineNum,
+				Message: fmt.Sprintf("conflicting duplicate %s (lines %s have different arguments)", g.label, strings.Join(lineNums, ", ")),
+				Fixable: false,
+			})
+		}
+	}
+	return errs, drop
 }
 
 // matchedFunction returns the name of the allowed function call that the line
@@ -162,7 +426,8 @@ func checkOptionalDependsArgs(line string) string {
 // shellWords splits a logical DEPENDS line into words the way bash does for
 // these simple calls: whitespace separates words, double and single quotes
 // group, and a backslash escapes the next character. Variables are not
-// expanded, so "${PROBLEM_COLOR}" stays part of its word.
+// expanded, so "${PROBLEM_COLOR}" stays part of its word. An unquoted word
+// starting with # begins a comment that runs to the end of the line.
 func shellWords(line string) []string {
 	var words []string
 	var cur strings.Builder
@@ -180,6 +445,9 @@ func shellWords(line string) []string {
 			} else {
 				cur.WriteByte(c)
 			}
+		case c == '#' && !inWord:
+			// An unquoted # at the start of a word begins a comment.
+			i = len(line)
 		case c == '"' || c == '\'':
 			quote = c
 			inWord = true
