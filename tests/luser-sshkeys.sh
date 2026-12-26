@@ -264,17 +264,5 @@ is "full: no leftovers" "authorized_keys" "$(ls -A /small/alice/.ssh)"
 usermod -d "$SK_BACKUP" alice
 is "no temp files" "" "$(ls /tmp | grep '^lunar')"
 
-##### property menu
-
-# password STATE: the PASSWORD value list_user_data shows, and its errors
-password() {
-  usermod -p "$1" bob
-  list_user_data "$(id -u bob)" 2>&1 | grep -e '^PASSWORD' -e ' line ' | cut -f2 | tr -d ' '
-}
-is "password: !"    "!"                "$(password '!')"
-is "password: x"    "x"                "$(password 'x')"
-is "password: hash" "****************" "$(password '$6$abc$def')"
-is "password: locked hash" "****************" "$(password '!$6$abc$def')"
-
 echo "$((COUNT - FAILED)) of $COUNT passed"
 [ $FAILED -eq 0 ]

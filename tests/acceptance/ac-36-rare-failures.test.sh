@@ -11,7 +11,7 @@ mv "$dd_path" "$dd_path.real"
 printf '#!/bin/sh\nexit 1\n' > "$dd_path"
 chmod 0755 "$dd_path"
 open_props alice
-step "$T_PROPS" pick SSHKEYS; props=$STEP
+step "$T_PROPS" pick "SSH keys"; props=$STEP
 step "$T_ERR" msg; err=$STEP
 close_all
 run_luser

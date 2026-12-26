@@ -6,7 +6,7 @@ CASE="sourced"
 cat > /tmp/source-it.sh <<'SH'
 #!/bin/bash
 . /src/prog/luser
-for f in msgbox main_menu edit_user_data set_user_password exec_command; do
+for f in msgbox main_menu edit_user edit_user_password task_run; do
   declare -F "$f" >/dev/null || echo "missing function $f"
 done
 echo "sourced-ok"

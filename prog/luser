@@ -12,30 +12,21 @@
 ############################################################
 
 
-# Ask before running a command, then show its output. The arguments are
-# run as they are, never through a shell, so typed text can't be
-# executed. Fails if the user declines or the command fails.
-exec_command() {
-  local command output ret
-
-  printf -v command '%q ' "$@"
-  $DIALOG --title " About to execute command " --cr-wrap --no-nl-expand \
-          --yesno "Do you want to execute the following command?"$'\n\n'"$command" \
-          10 70 || return 1
-
-  temp_create output "command-output" || return 1
-  printf 'Output of %s:\n===============\n\n' "$command" > "$output"
-  "$@" >> "$output" 2>&1
-  ret=$?
-  [ $ret == 0 ] || printf '\nThe command failed (exit status %s).\n' $ret >> "$output"
-  $DIALOG --title " Results " --textbox "$output" 0 0
-  temp_destroy "$output"
-  return $ret
+msgbox() {
+  $DIALOG --title "${2:- Message }" --msgbox "$1" 10 70
 }
 
 
-msgbox() {
-  $DIALOG --title "${2:- Message }" --msgbox "$1" 10 70
+# Set ESCAPED to the arguments that pass text $1 to dialog. Users can put
+# option names in their full name or authorized_keys. A "--" keeps dialog
+# from reading those as options, except for --help and --version, which it
+# looks for first: these need a trailing space.
+dialog_escape() {
+  case "$1" in
+    --help|--version) ESCAPED=("$1 ") ;;
+    -*)               ESCAPED=("--" "$1") ;;
+    *)                ESCAPED=("$1") ;;
+  esac
 }
 
 
@@ -484,9 +475,9 @@ ssh_key_input() {
     KEY_USE_FORM="yes"
   fi
   if [ -z "$KEY_USE_FORM" ] ; then
-    # The -- keeps a line that starts with -- from being taken as an option
+    dialog_escape "$text"
     KEY_INPUT=$($DIALOG --title "$1" --max-input 16384 \
-                        --inputbox "$prompt" 10 76 -- "$text")
+                        --inputbox "$prompt" 10 76 "${ESCAPED[@]}")
     ret=$?
     if [ $ret -gt 128 ] && [ $ret -ne 255 ] ; then
       [ -t 0 ] && stty sane
@@ -501,8 +492,9 @@ ssh_key_input() {
     fi
   fi
   if [ -n "$KEY_USE_FORM" ] ; then
+    dialog_escape "$text"
     KEY_INPUT=$($DIALOG --title "$1" --max-input 16384 \
-                        --form "$prompt" 10 76 1 "" 1 1 "$text" 1 1 70 16384)
+                        --form "$prompt" 10 76 1 "" 1 1 "${ESCAPED[@]}" 1 1 70 16384)
     ret=$?
   fi
 
@@ -607,7 +599,8 @@ edit_ssh_keys() {
 
     items=("[new]" "Add a new key")
     for (( n=0 ; n<${#KEY_LINES[@]} ; n++ )) ; do
-      items+=("$((n + 1))" "$(ssh_key_label "${KEY_LINES[n]}")")
+      dialog_escape "$(ssh_key_label "${KEY_LINES[n]}")"
+      items+=("$((n + 1))" "${ESCAPED[@]}")
     done
     choice=$($DIALOG --title " SSH keys for $SK_USER " \
                      --ok-label      "Select"          \
@@ -623,8 +616,9 @@ edit_ssh_keys() {
     # Remember the line, KEY_LINES changes when the file is read again
     line="${KEY_LINES[choice - 1]}"
     number="${KEY_LINENO[choice - 1]}"
+    dialog_escape "$(ssh_key_label "$line")"
     action=$($DIALOG --title " SSH key $choice for $SK_USER " \
-                     --menu "$(ssh_key_label "$line")" 0 76 0 \
+                     --menu "${ESCAPED[@]}" 0 76 0            \
                      "Edit"   "Change this key"               \
                      "Delete" "Remove this key") || continue
     case "$action" in
@@ -637,762 +631,1102 @@ edit_ssh_keys() {
 }
 
 
-list_user_data() {
-  NAME=$(echo $1)
-  USTRING=$(getent passwd $1)
-  UNM=$(echo $USTRING | cut -d: -f1)
-  USD=$(echo $USTRING | cut -d: -f3)
-  GRD=$(echo $USTRING | cut -d: -f4)
-  GPS=$(id -Gn $UNM | sed "s: :,:g")
-  SHADOWSTR=$(getent shadow $UNM | cut -d: -f2)
-  if [ -z "$SHADOWSTR" ] ; then
-    PSW=""
-  elif [ "$SHADOWSTR" == "x" ] || [ "$SHADOWSTR" == "!" ] ; then
-    PSW=$SHADOWSTR
-  else
-    PSW="****************"
-  fi
-  HME=$(echo $USTRING | cut -d: -f6)
-  SHL=$(echo $USTRING | cut -d: -f7)
-  if [ "$(passwd -S $UNM | cut -d' ' -f2)" == "L" ] ; then
-    LCK="locked"
-  else
-    LCK="unlocked"
-  fi
-  DSC1=$(echo $USTRING,,,, | cut -d: -f5 | awk -F, '{print $1}')
-  DSC2=$(echo $USTRING,,,, | cut -d: -f5 | awk -F, '{print $2}')
-  DSC3=$(echo $USTRING,,,, | cut -d: -f5 | awk -F, '{print $3}')
-  DSC4=$(echo $USTRING,,,, | cut -d: -f5 | awk -F, '{print $4}')
-  DSC5=$(echo $USTRING,,,, | cut -d: -f5 | awk -F, '{print $5}')
+############################################################
+# Accounts
+#
+# These functions never open a dialog. The check_ functions set
+# ERROR and return non-zero when a value is not acceptable.
+############################################################
 
-  echo -e "USERNAME\t $UNM \tThe login name of a user"
-  echo -e "UID\t $USD \tThe user ID of a user"
-  echo -e "GID\t $GRD \tThe primary group ID of a user"
-  echo -e "GROUPS\t $GPS \tThe secondary groups a user is part of"
-  echo -e "PASSWORD\t $PSW \tEdit a users password or blank and lock it"
-  echo -e "HOME\t $HME \tHome directory of the user"
-  echo -e "SHELL\t $SHL \tThe given shell of the user"
-  echo -e "SSHKEYS\t $(ssh_keys_summary "$1") \tSSH public keys allowed to log in as this user"
-  echo -e "LOCK\t $LCK \ttoggle locking status, locked means no password login (SSH keys still work)"
-  echo -e "FULLNAME\t $DSC1 \tFull users name"
-  echo -e "ROOM\t $DSC2 \tUsers room number"
-  echo -e "WORKPHONE\t $DSC3 \tUsers work phone number"
-  echo -e "HOMEPHONE\t $DSC4 \tUsers home phone number"
-  echo -e "OTHER\t $DSC5 \tOther user info"
+# Print the arguments joined by commas
+join_comma() {
+  local IFS=,
+  echo "$*"
 }
 
 
-list_shells() {
-  for SHELL in `cat /etc/shells`; do
-    echo "$SHELL"
-    echo "$(basename $SHELL)"
-    if [ "$1" == "$SHELL" ] ; then
-      echo "on"
-    else
-      echo "off"
-    fi
+# Print setting $1 of /etc/login.defs, or $2 when it isn't set
+login_defs() {
+  local value
+
+  value=$(awk -v name="$1" '$1 == name { value = $2 } END { print value }' /etc/login.defs 2> /dev/null)
+  [[ "$value" =~ ^[0-9]+$ ]] || value=$2
+  echo "$value"
+}
+
+
+# Set UID_MIN, UID_MAX, GID_MIN and GID_MAX.
+load_ranges() {
+  UID_MIN=$(login_defs UID_MIN 1000)
+  UID_MAX=$(login_defs UID_MAX 60000)
+  GID_MIN=$(login_defs GID_MIN 1000)
+  GID_MAX=$(login_defs GID_MAX 60000)
+}
+
+
+is_system_user() {
+  [ "$1" != 0 ] && { [ "$1" -lt "$UID_MIN" ] || [ "$1" -gt "$UID_MAX" ] ; }
+}
+
+
+is_system_group() {
+  [ "$1" -lt "$GID_MIN" ] || [ "$1" -gt "$GID_MAX" ]
+}
+
+
+group_names() {
+  getent group | cut -d: -f1 | LC_ALL=C sort -u
+}
+
+
+# Print the users that have GID $1 as their primary group, one per line
+primary_users() {
+  getent passwd | awk -F: -v gid="$1" '$4 == gid { print $1 }' | LC_ALL=C sort -u
+}
+
+
+# Print what the password field $1 of /etc/shadow means:
+#   set     a password hash
+#   locked  a password hash behind a "!", which usermod -U can bring back
+#   none    no password can match: "!", "*", "x", "!*", ...
+#   empty   no password is needed
+password_state() {
+  local hash="$1"
+
+  if [ -z "$hash" ] ; then
+    echo "empty"
+    return
+  fi
+  while [ "${hash:0:1}" == "!" ] ; do
+    hash="${hash:1}"
   done
+  if [[ ! "$hash" =~ ^(\$.+|_[./0-9A-Za-z]{19}|[./0-9A-Za-z]{13})$ ]] ; then
+    echo "none"
+  elif [ "${1:0:1}" == "!" ] ; then
+    echo "locked"
+  else
+    echo "set"
+  fi
 }
 
 
-select_shell_menu() {
-  if [ -z "$1" ] ; then
-    EMPTYSTAT="on"
-    CUSTOMSTAT="off"
+# Set U_PASSWORD and U_LOGIN from a line of /etc/shadow. Only an expired
+# account is really disabled: sshd accepts keys when just the password
+# is locked.
+load_login_state() {
+  local hash expire rest
+
+  IFS=: read -r rest hash rest rest rest rest rest expire rest <<< "$1"
+  U_PASSWORD=$(password_state "$hash")
+  [ -n "$1" ] || U_PASSWORD="none"
+
+  if [[ "$expire" =~ ^[0-9]+$ ]] && [ "$expire" -le $((EPOCHSECONDS / 86400)) ] ; then
+    U_LOGIN="disabled"
+  elif [ "$U_PASSWORD" == "locked" ] ; then
+    U_LOGIN="password locked, SSH keys work"
+  elif [ "$U_PASSWORD" == "none" ] ; then
+    U_LOGIN="only SSH keys"
   else
-    EMPTYSTAT="off"
-    if ! grep -q "^$1$" /etc/shells ; then
-      CUSTOMSTAT="on"
-      if [ -z "$1" ] ; then
-        CUSTOM="empty"
-      else
-        CUSTOM=$1
-      fi
-    else
-      CUSTOMSTAT="off"
-    fi
+    U_LOGIN="enabled"
   fi
-  shell=`$DIALOG --title " Select a shell for this user " \
-  		 --ok-label      "Ok"             \
-		 --cancel-label  "Exit"           \
-		 --radiolist  ""                  \
-		 0 60 6                           \
-		 $(list_shells $1)                \
-		 "[none]" "empty"  "$EMPTYSTAT"   \
-		 "[custom]" "$CUSTOM" "$CUSTOMSTAT"`
-  if [ $? == 0 ] ; then
-    if [ "$shell" == "[custom]" ] ; then
-      shell=`$DIALOG --title " Enter the new shell for this user "     \
-               --ok-label      "Add"              \
-	       --cancel-label  "Exit"             \
-	       --inputbox      ""                 \
-	       8 50`
-    elif [ "$shell" == "[none]" ] ; then
-      echo ""
-      return
+}
+
+
+# Read everything about user $1 into the U_ variables
+load_user() {
+  local entry rest
+
+  entry=$(getent passwd "$1") || return
+  IFS=: read -r U_NAME rest U_UID U_GID U_GECOS U_HOME U_SHELL <<< "$entry"
+  IFS=, read -r U_FULLNAME U_ROOM U_WORKPHONE U_HOMEPHONE U_OTHER <<< "$U_GECOS"
+  U_GROUP=$(getent group "$U_GID" | cut -d: -f1)
+  U_GROUP=${U_GROUP:-$U_GID}
+  mapfile -t U_GROUPS < <(getent group | awk -F: -v user="$U_NAME" -v gid="$U_GID" '
+    $3 != gid && index("," $4 ",", "," user ",") { print $1 }' | LC_ALL=C sort -u)
+  load_login_state "$(getent shadow "$U_NAME")"
+}
+
+
+# Read group $1 into the G_ variables. G_MEMBERS holds existing users only.
+load_group() {
+  local entry rest members member
+
+  entry=$(getent group "$1") || return
+  IFS=: read -r G_NAME rest G_GID members <<< "$entry"
+  G_MEMBERS=()
+  while read -r member ; do
+    if [ -n "$member" ] && getent passwd "$member" > /dev/null ; then
+      G_MEMBERS+=("$member")
     fi
-    if [ -x "$shell" ] ; then
-      echo "$shell"
-      return
-    else
-      $DIALOG --title  "Error setting shell "  \
-              --msgbox "The shell $shell is not valid" \
-              8 50
+  done < <(tr , '\n' <<< "$members" | LC_ALL=C sort -u)
+  mapfile -t G_PRIMARY < <(primary_users "$G_GID")
+}
+
+
+# Print the full name, room, work phone, home phone and other info as one
+# passwd field
+make_gecos() {
+  local gecos
+
+  gecos=$(join_comma "$@")
+  while [ "${gecos: -1}" == "," ] ; do
+    gecos="${gecos%,}"
+  done
+  echo "$gecos"
+}
+
+
+valid_name() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]
+}
+
+
+check_username() {
+  if [ -z "$1" ] ; then
+    ERROR="The username can't be empty."
+  elif ! valid_name "$1" ; then
+    ERROR="Not a valid username. Use at most 32 lowercase letters, digits, - and _, starting with a letter or _."
+  elif getent passwd "$1" > /dev/null ; then
+    ERROR="User $1 already exists."
+  elif getent group "$1" > /dev/null ; then
+    ERROR="A group named $1 already exists."
+  else
+    return 0
+  fi
+  return 1
+}
+
+
+check_groupname() {
+  if [ -z "$1" ] ; then
+    ERROR="The group name can't be empty."
+  elif ! valid_name "$1" ; then
+    ERROR="Not a valid group name. Use at most 32 lowercase letters, digits, - and _, starting with a letter or _."
+  elif getent group "$1" > /dev/null ; then
+    ERROR="Group $1 already exists."
+  else
+    return 0
+  fi
+  return 1
+}
+
+
+check_fullname() {
+  if [[ "$1" == *[:,]* ]] ; then
+    ERROR="The full name can't contain a colon or a comma."
+    return 1
+  fi
+}
+
+
+check_home() {
+  if [[ "$1" != /* || "$1" == *:* ]] ; then
+    ERROR="The home directory must be a full path starting with / and can't contain a colon."
+    return 1
+  fi
+}
+
+
+check_shell() {
+  if [ -z "$1" ] ; then
+    ERROR="The shell can't be empty."
+    return 1
+  elif [[ "$1" != /* || "$1" == *:* || ! -f "$1" || ! -x "$1" ]] ; then
+    ERROR="The shell $1 is not valid."
+    return 1
+  fi
+}
+
+
+############################################################
+# Dialogs
+############################################################
+
+show_error() {
+  $DIALOG --title " Error " --cr-wrap --no-nl-expand --msgbox "$1" 0 0
+}
+
+
+# menu TITLE TEXT DEFAULT TAG ITEM [TAG ITEM...]: sets CHOICE
+menu() {
+  local title="$1" text="$2" default="$3" args=()
+
+  shift 3
+  while [ $# -gt 0 ] ; do
+    dialog_escape "$2"
+    args+=("$1" "${ESCAPED[@]}")
+    shift 2
+  done
+  CHOICE=$($DIALOG --title "$title"                   \
+                   --ok-label "Open"                  \
+                   --cancel-label "${MENU_BACK:-Back}" \
+                   --default-item "$default"          \
+                   --menu "$text" 0 0 0 "${args[@]}")
+}
+
+
+# form TITLE TEXT LABEL VALUE TYPE [LABEL VALUE TYPE...]: sets FIELDS
+#
+# TYPE is 0 for text and 1 for a password. Never pass a typed password as
+# VALUE: every user can see the arguments of a running program.
+form() {
+  local title="$1" text="$2" args=() values=() row=0 output n
+
+  shift 2
+  while [ $# -gt 0 ] ; do
+    row=$((row + 1))
+    dialog_escape "$2"
+    args+=("$1:" $row 1 "${ESCAPED[@]}" $row 18 40 255 "$3")
+    values+=("$2")
+    shift 3
+  done
+  output=$($DIALOG --title "$title" --insecure --cancel-label "Back" \
+                   --mixedform "$text" 0 0 0 "${args[@]}") || return
+  mapfile -t FIELDS <<< "$output"
+  # Remove the space dialog_escape may have added
+  for (( n=0 ; n<${#values[@]} ; n++ )) ; do
+    [ "${FIELDS[n]}" == "${values[n]} " ] && FIELDS[n]="${values[n]}"
+  done
+  return 0
+}
+
+
+# input TITLE TEXT VALUE: sets INPUT
+input() {
+  dialog_escape "$3"
+  INPUT=$($DIALOG --title "$1" --cancel-label "Back" \
+                  --inputbox "$2" 10 70 "${ESCAPED[@]}")
+}
+
+
+# checklist TITLE TEXT: offers LIST_TAGS, with LIST_ITEMS as descriptions
+# and the names in LIST_TICKED ticked. Sets LIST_TICKED to the new choice.
+checklist() {
+  local args=() n output status item
+  local -A ticked=()
+
+  for item in "${LIST_TICKED[@]}" ; do
+    ticked[$item]=1
+  done
+  for (( n=0 ; n<${#LIST_TAGS[@]} ; n++ )) ; do
+    status="off"
+    [ -n "${ticked[${LIST_TAGS[n]}]}" ] && status="on"
+    dialog_escape "${LIST_ITEMS[n]}"
+    args+=("${LIST_TAGS[n]}" "${ESCAPED[@]}" $status)
+  done
+  output=$($DIALOG --title "$1" --separate-output --cancel-label "Back" \
+                   --checklist "$2" 0 0 0 "${args[@]}") || return
+  LIST_TICKED=()
+  if [ -n "$output" ] ; then
+    mapfile -t LIST_TICKED < <(LC_ALL=C sort <<< "$output")
+  fi
+}
+
+
+############################################################
+# Tasks: the commands of one change
+#
+# Collect commands with task_add, show them all with task_confirm and
+# run them with task_run. The arguments are kept separate and never go
+# through a shell, so typed text can't be executed.
+############################################################
+
+task_new() {
+  TASK_ARGS=()     # the arguments of all commands
+  TASK_COUNTS=()   # how many of them belong to each command
+  TASK_TEXTS=()    # how each command is shown
+  TASK_DONE=0
+}
+
+
+task_add() {
+  local text
+
+  printf -v text '%q ' "$@"
+  TASK_ARGS+=("$@")
+  TASK_COUNTS+=($#)
+  TASK_TEXTS+=("${text% }")
+}
+
+
+# Set the password of user $1 to $2. chpasswd reads it from a pipe, so it
+# never shows up in a list of processes.
+task_add_password() {
+  TASK_PASSWORD="$2"
+  TASK_ARGS+=(task_set_password "$1")
+  TASK_COUNTS+=(2)
+  TASK_TEXTS+=("Set the password")
+}
+
+
+task_set_password() {
+  printf '%s:%s\n' "$1" "$TASK_PASSWORD" | chpasswd
+}
+
+
+# task_confirm TITLE YES-LABEL [NOTE [DIALOG-OPTION...]]
+task_confirm() {
+  local title="$1" label="$2" note="$3" text
+
+  shift 2
+  [ $# -gt 0 ] && shift
+  text=$(printf '%s\n' "${TASK_TEXTS[@]}")
+  [ -n "$note" ] && text="$text"$'\n\n'"$note"
+  $DIALOG --title "$title" --cr-wrap --no-nl-expand \
+          --yes-label "$label" --no-label "Back" "$@" \
+          --yesno "$text" 0 0
+}
+
+
+# Run the commands in order and stop at the first one that fails. What was
+# done before it stays; TASK_DONE is the number of completed commands.
+task_run() {
+  local n first=0 output text
+
+  for (( n=0 ; n<${#TASK_COUNTS[@]} ; n++ )) ; do
+    if ! output=$("${TASK_ARGS[@]:first:TASK_COUNTS[n]}" 2>&1 < /dev/null) ; then
+      text="This command failed:"$'\n'"${TASK_TEXTS[n]}"$'\n\n'"$output"$'\n\n'
+      if [ $n == 0 ] ; then
+        text="${text}Nothing was changed."
+      else
+        text="${text}Already done:"$'\n'"$(printf '%s\n' "${TASK_TEXTS[@]:0:n}")"
+      fi
+      TASK_PASSWORD=""
+      show_error "$text"
       return 1
     fi
-  else
-    return 1
-  fi
-}
-
-
-set_user_password() {
-  local PASSWORD PASSWORD2 USERNAME ERROR
-
-  USERNAME=$1
-
-  while [ -z "$PASSWORD" ]; do
-    PASSWORD=$($DIALOG --insecure --passwordbox "Set password for user '$USERNAME'\n\nNew Password:" 0 0) || return 1
-    PASSWORD2=$($DIALOG --insecure --passwordbox "Set password for user '$USERNAME'\n\nVerify Password:" 0 0) || return 1
-
-    if [[ "$PASSWORD" == "$PASSWORD2" ]]; then
-      if ! ERROR=$(printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | passwd "$USERNAME" 2>&1) ; then
-        msgbox "Could not set the password for $USERNAME.\n\n$ERROR" " Error setting password "
-        return 1
-      fi
-    else
-      msgbox "Passwords did not match, please enter again."
-      PASSWORD=""
-    fi
+    first=$((first + TASK_COUNTS[n]))
+    TASK_DONE=$((n + 1))
   done
+  TASK_PASSWORD=""
 }
 
 
-# Check a typed home directory: an absolute path that fits in /etc/passwd
-check_home_dir() {
-  if [[ "$1" != /* || "$1" == *:* ]] ; then
-    msgbox "The home directory must be a full path starting with / and can't contain a colon." \
-           " Error setting home directory "
-    return 1
+# Print a warning if $1 is the user who started luser through sudo
+self_warning() {
+  if [ -n "$SUDO_USER" ] && [ "$SUDO_USER" == "$1" ] ; then
+    echo "You are logged in as $1."
   fi
 }
 
 
-edit_user_data() {
- local GROUP GROUPNAME ALLGROUPS
- while true ; do
-  prop=`$DIALOG --title " Select a property to edit "   \
-                --ok-label      "Edit"            \
-                --cancel-label  "Exit"            \
-		--item-help                       \
-                --menu                            \
-                ""                                \
-                0 60 0                            \
-                $(list_user_data $1)`
-  if [ $? != 0 ] ; then
-    return
-  fi
+############################################################
+# Users
+############################################################
 
-  USTRING=$(getent passwd | awk -F: "\$3==$1" )
-  UNM=$(echo $USTRING | cut -d: -f1)
-  USD=$(echo $USTRING | cut -d: -f3)
-  GRD=$(echo $USTRING | cut -d: -f4)
-  GPS=$(id -Gn $UNM | sed "s: :,:g")
-  if [ "$SHADOWSTR" == "x" ] || [ "$SHADOWSTR" == "!" ] ; then
-    PSW=$SHADOWSTR
-  else
-    PSW="****************"
-  fi
-  DSC=$(echo $USTRING | cut -d: -f5)
-  HME=$(echo $USTRING | cut -d: -f6)
-  SHL=$(echo $USTRING | cut -d: -f7)
-  if [ "$(passwd -S $UNM | cut -d' ' -f2)" == "L" ] ; then
-    LCK="locked"
-  else
-    LCK="unlocked"
-  fi
-  DSC1=$(echo $USTRING,,,, | cut -d: -f5 | awk -F, '{print $1}')
-  DSC2=$(echo $USTRING,,,, | cut -d: -f5 | awk -F, '{print $2}')
-  DSC3=$(echo $USTRING,,,, | cut -d: -f5 | awk -F, '{print $3}')
-  DSC4=$(echo $USTRING,,,, | cut -d: -f5 | awk -F, '{print $4}')
-  DSC5=$(echo $USTRING,,,, | cut -d: -f5 | awk -F, '{print $5}')
-
-  case "$prop" in
-  USERNAME) ;;
-  UID) ;;
-  GID) ;;
-  GROUPS)
-    groups=`$DIALOG --title " Select seconday groups for the user " \
-             --separate-output                     \
-	     --checklist "" 0 0 0                  \
-	     $(list_groups_checked $GPS)`
-    if [ $? == 0 ] ; then
-      ALLGROUPS=""
-      for GROUP in $groups ; do
-        GROUPNAME=$(getent group $(echo $GROUP | tr -d " ") | cut -d: -f1)
-        ALLGROUPS="$ALLGROUPS${ALLGROUPS:+,}$GROUPNAME"
-      done
-      exec_command usermod -G "$ALLGROUPS" "$UNM"
-    fi
-    ;;
-  PASSWORD)
-    result=`$DIALOG --title " Password options " \
-                --menu "" 0 0 0 \
-	        "Change" "Enter a new password" \
-	        "Empty" "Empty the password hash in the shadow file"`
-    if [ $? == 0 ] ; then
-      if [ "$result" == "Change" ] ; then
-        clear
-	echo "Changing password for \"$UNM\":"
-	echo ""
-        set_user_password $UNM
-      elif [ "$result" == "Empty" ] ; then
-        exec_command usermod -p x "$UNM"
-      fi
-    fi
-    ;;
-  HOME)
-    NEWHOMEDIR=`$DIALOG --title " Enter the home directory  "     \
-                  --inputbox  "Enter the path to the new home directory for \"$UNM\"." \
-	       8 50`
-    if [ $? == 0 ] && check_home_dir "$NEWHOMEDIR" ; then
-      if [ -e "$NEWHOMEDIR" ] ; then
-        result=`$DIALOG --title " Directory or file exists " \
-	      --yesno "There already exists a \"$NEWHOMEDIR\". You'll have to move files yourself or remove \"$NEWHOMEDIR\" manually. Do you want to adjust the /etc/passwd home directory setting for user \"$UNM\" to \"$NEWHOMEDIR\" now anyway?"  \
-	      12 50`
-        RETVAR=$?
-        if [ $RETVAR == 0 ] ; then
-          exec_command usermod -d "$NEWHOMEDIR" "$UNM"
-        fi
-      else
-        # offer to move entire directory
-        result=`$DIALOG --title " Move directory? " \
-	      --yesno "Do you want to move the current homedirectory to the new location?"  \
-	      8 50`
-        RETVAR=$?
-        if [ $RETVAR == 0 ] ; then
-          # plain mv
-          exec_command mv "$HME" "$NEWHOMEDIR" &&
-            exec_command usermod -d "$NEWHOMEDIR" "$UNM"
-        elif [ $RETVAR == 1 ] ; then
-          # only create the dir
-          exec_command mkdir -p "$NEWHOMEDIR" &&
-            exec_command chown "$UNM:" "$NEWHOMEDIR" &&
-            exec_command usermod -d "$NEWHOMEDIR" "$UNM"
-        fi
-      fi
-    fi
-    ;;
-  SHELL)
-    NEWSHELL="$(select_shell_menu $SHL)"
-    if [ $? == 0 ] ; then
-      exec_command chsh -s "$NEWSHELL" "$UNM"
-    fi
-    ;;
-  SSHKEYS)
-    edit_ssh_keys "$UNM"
-    ;;
-  LOCK)
-    if [ "$LCK" == "locked" ] ; then
-      exec_command passwd -u "$UNM"
-    else
-      exec_command passwd -l "$UNM"
-    fi
-    ;;
-  FULLNAME)
-    input=`$DIALOG --title " Enter the users full username "     \
- 	        --inputbox "" 8 50 "$DSC1"`
-    if [ $? == 0 ] ; then
-      exec_command chfn -f "$input" "$UNM"
-    fi
-    ;;
-  ROOM)
-    input=`$DIALOG --title " Enter the users room number "     \
- 	        --inputbox "" 8 50 "$DSC2"`
-    if [ $? == 0 ] ; then
-      exec_command chfn -r "$input" "$UNM"
-    fi
-    ;;
-  WORKPHONE)
-    input=`$DIALOG --title " Enter the users work phone "     \
- 	        --inputbox "" 8 50 "$DSC3"`
-    if [ $? == 0 ] ; then
-      exec_command chfn -w "$input" "$UNM"
-    fi
-    ;;
-  HOMEPHONE)
-    input=`$DIALOG --title " Enter the users home phone "     \
- 	        --inputbox "" 8 50 "$DSC4"`
-    if [ $? == 0 ] ; then
-      exec_command chfn -h "$input" "$UNM"
-    fi
-    ;;
-  OTHER)
-    input=`$DIALOG --title " Enter the users other info "     \
- 	        --inputbox "" 8 50 "$DSC5"`
-    if [ $? == 0 ] ; then
-      exec_command chfn -o "$input" "$UNM"
-    fi
-    ;;
-  esac
- done
+# Set PADDED to the first $2 characters of $1, filled up with spaces
+pad() {
+  local text="${1:0:$2}"
+  printf -v PADDED '%s%*s' "$text" $(($2 - ${#text})) ""
 }
 
 
+# Set USER_ROWS to the names and descriptions of the users to list, with
+# the system accounts when $1 is "yes"
 list_users() {
-  for USTRING in $(getent passwd | sort -k 3 -t ":" -n) ; do
-    UNM=$(echo $USTRING | cut -d: -f1)
-    USD=$(echo $USTRING | cut -d: -f3)
-    GRD=$(echo $USTRING | cut -d: -f4)
-    DSC=$(echo $USTRING | cut -d: -f5)
-    HME=$(echo $USTRING | cut -d: -f6)
-    SHL=$(echo $USTRING | cut -d: -f7)
-    for (( N=${#UNM} ; N<10 ; N++ )) ; do
-      UNM="$UNM "
-    done
-    echo " $USD "
-    echo " $UNM ($DSC) "
-  done
-}
+  local name rest uid gid gecos fullname member members keys text line
+  local -A gids=() groups=() shadow=()
 
-list_users_in_group() {
-  for GSTRING in $(getent group $1) ; do
-    USERS=",$(echo $GSTRING | cut -d: -f4),"
-    for USTRING in $(getent passwd | sort -k 3 -t ":" -n) ; do
-      USD=$(echo $USTRING | cut -d: -f3)
-      UNM=$(echo $USTRING | cut -d: -f1)
-      echo " $USD "
-      echo " $UNM "
-      if [[ "$USERS" == *",$UNM,"* ]] ; then
-        echo "on"
-      else
-        echo "off"
+  while IFS=: read -r name rest uid gid rest ; do
+    gids[$name]=$gid
+  done < <(getent passwd)
+  while IFS=: read -r name rest gid members ; do
+    while read -r member ; do
+      if [ -n "$member" ] && [ "${gids[$member]}" != "$gid" ] ; then
+        groups[$member]+="${groups[$member]:+,}$name"
       fi
-    done
-  done
-}
+    done < <(tr , '\n' <<< "$members")
+  done < <(getent group | LC_ALL=C sort -t : -k 1,1)
+  while IFS= read -r line ; do
+    shadow[${line%%:*}]="$line"
+  done < <(getent shadow)
 
-list_groups() {
-  for GSTRING in $(getent group | sort -t ":" -k 3 -n) ; do
-    GNM=$(echo $GSTRING | cut -d: -f1)
-    GRD=$(echo $GSTRING | cut -d: -f3)
-    echo " $GRD "
-    echo " $GNM "
-  done
-}
-
-
-list_groups_checked() {
-  TMP_LIST=",$@,"
-  for GSTRING in $(getent group | sort -t ":" -k 3 -n) ; do
-    GNM=$(echo $GSTRING | cut -d: -f1)
-    GRD=$(echo $GSTRING | cut -d: -f3)
-    echo " $GRD "
-    echo " $GNM "
-    if echo "$TMP_LIST" | grep -q ",$GNM," ; then
-      echo "on"
-    else
-      echo "off"
+  USER_ROWS=()
+  while IFS=: read -r name rest uid gid gecos rest ; do
+    if [ "$1" != "yes" ] && is_system_user "$uid" ; then
+      continue
     fi
-  done
-}
-
-
-
-list_groups_long() {
-  for GSTRING in $(getent group | sort -t ":" -k 3 -n) ; do
-    GNM=$(echo $GSTRING | cut -d: -f1)
-    GRD=$(echo $GSTRING | cut -d: -f3)
-    MMB=$(echo $GSTRING | cut -d: -f4)
-    echo " $GRD "
-    echo " $GNM ($MMB) "
-  done
-}
-
-
-
-
-edit_user_menu() {
- while true ; do
-  user=`$DIALOG --title " Select a user to edit "   \
-                --ok-label      "Edit"            \
-                --cancel-label  "Exit"            \
-                --menu                            \
-                ""                                \
-                0 60 15                           \
-                $(list_users)`
-  if [ $? != 0 ] ; then
-    return
-  fi
-  user=$(echo $user | tr -d " ")
-  if [ -n "$user" ] ; then
-    edit_user_data $(echo $user)
-  fi
- done
-}
-
-
-# Delete user $1 and the files they own under directory $2, after showing
-# the list. The files go last, so nothing is lost if the user can't be
-# deleted. Names are kept NUL separated: they can contain newlines.
-del_user_and_files() {
-  local files list file failed=0
-
-  temp_create files "filelist" || return
-  if ! temp_create list "filelist" ; then
-    temp_destroy "$files"
-    return 1
-  fi
-  find "$2" \( -path /proc -o -path /sys -o -path /dev \) -prune -o \
-       -uid "$(id -u "$1")" -print0 2> /dev/null | sort -z > "$files"
-  tr '\n\0' '?\n' < "$files" > "$list"
-
-  if $DIALOG --title " Files scheduled for deletion "  \
-             --textbox "$list" 20 74                   \
-             --and-widget                              \
-             --yesno "Are you sure you want to delete these files and user $1 ?" \
-             8 50 && exec_command userdel "$1" ; then
-    while IFS= read -r -d '' file ; do
-      if [ -d "$file" ] && [ ! -L "$file" ] ; then
-        rmdir -- "$file" 2> /dev/null
-      else
-        rm -f -- "$file" 2> /dev/null
-      fi || failed=$((failed + 1))
-    done < <(LC_ALL=C sort -rz "$files")
-    if [ $failed != 0 ] ; then
-      msgbox "$failed files or directories could not be deleted. Directories that still contain other files are kept."
-    fi
-  fi
-  temp_destroy "$files"
-  temp_destroy "$list"
-}
-
-
-del_user_submenu() {
-  USTRING=$(getent passwd | awk -F: "\$3==$1" )
-  UNM=$(echo $USTRING | cut -d: -f1)
-  HME=$(echo $USTRING | cut -d: -f6)
-  choice=`$DIALOG --title " Select how to delete user $UNM " \
-               --ok-label      "Go"                \
-	       --cancel-label  "Exit"              \
-	       --menu                              \
-	       ""                                  \
-	       0 76 4                              \
-	       "Full" "Remove user and all files owned by $UNM"  \
-	       "Home-owned" "Remove user and files in $HME (owned by $UNM)" \
-	       "Home-full" "Remove user and all files in $HME" \
-	       "User" "Remove user name only but leave files owned by $UNM"`
-  case "$choice" in
-    Full)
-      del_user_and_files "$UNM" /
-      ;;
-    Home-owned)
-      del_user_and_files "$UNM" "$HME"
-      ;;
-    Home-full)
-      result=`$DIALOG --title " Deleting user $UNM " \
-             --yesno "Are you sure you want to delete $UNM ?" \
-	     8 50`
-      if [ $? == 0 ] ; then
-        exec_command userdel -r "$UNM"
-      fi
-      ;;
-    User)
-      result=`$DIALOG --title " Deleting user $UNM " \
-             --yesno "Are you sure you want to delete $UNM ?" \
-	     8 50`
-      if [ $? == 0 ] ; then
-        exec_command userdel "$UNM"
-      fi
-      ;;
-  esac
-}
-
-
-del_user_menu() {
- while true ; do
-  user=`$DIALOG --title " Select a user to delete " \
-                --ok-label      "Del"             \
-                --cancel-label  "Exit"            \
-                --menu                            \
-                ""                                \
-                0 60 15                           \
-                $(list_users)`
-  if [ $? != 0 ] ; then
-    return
-  fi
-  if [ -n "$user" ] ; then
-    del_user_submenu $(echo $user)
-  fi
- done
-}
-
-
-add_user_menu() {
-  local HOMEARGS GROUPARGS USERARGS
-
-  priv=`$DIALOG --title " Normal user ID for user ? " \
-        --menu "Please note that the default shell for normal uid is /bin/bash, and empty for privilidged uids."                                  \
-  	    0 0 0                                      \
-	    "Normal"      "First available (uid/gid >= 100)" \
-	    "Privilidged" "Low uid/gid number (uid/gid < 100)  "`
-  if [ $? != 0 ] ; then
-    return
-  fi
-  user=`$DIALOG --title " Enter the username to add "     \
-        --ok-label      "Add"              \
- 	    --cancel-label  "Exit"             \
- 	    --inputbox      ""                 \
-	    8 50`
-  if [ $? != 0 ] ; then
-    return
-  fi
-  if [ -n "$user" ] ; then
-    if getent passwd "$user" > /dev/null ; then
-      $DIALOG --title " Error adding user "  \
-        --msgbox "User $user already exists" \
-	    8 50
+    load_login_state "${shadow[$name]}"
+    keys=""
+    if [ "$U_LOGIN" == "disabled" ] ; then
+      keys="disabled"
     else
-      group=`$DIALOG --title " Enter the primary group name for $user " \
-	         --menu      "" 0 0 0                  \
-	         " [new] "                             \
-	         "Add a new group"                     \
-	         $(list_groups)`
-      if [ $? != 0 ] ; then
+      text=$(ssh_keys_summary "$name")
+      case "$text" in
+        "1 key"*)            keys="1 SSH key" ;;
+        [1-9]*" keys"*)      keys="${text%% *} SSH keys" ;;
+      esac
+    fi
+    fullname="${gecos%%,*}"
+    pad "$fullname" 18
+    text="$PADDED  "
+    pad "${groups[$name]}" 16
+    text="$text$PADDED  $keys"
+    [ -n "${text// }" ] || text=""
+    USER_ROWS+=("$name" "$text")
+  done < <(getent passwd | LC_ALL=C sort -t : -k 1,1)
+}
+
+
+# The list of users. USER_ITEM is the row the cursor starts on.
+users_menu() {
+  local system="no" rows
+
+  USER_ITEM="[new]"
+  while true ; do
+    list_users $system
+    rows=("[new]" "Add a user")
+    if [ $system == "yes" ] ; then
+      rows+=("[new system]" "Add a system user" "${USER_ROWS[@]}" "[system]" "Hide system accounts")
+    else
+      rows+=("${USER_ROWS[@]}" "[system]" "Show system accounts")
+    fi
+    menu " Users " "" "$USER_ITEM" "${rows[@]}" || return
+    USER_ITEM="$CHOICE"
+    case "$CHOICE" in
+      "[new]")
+        add_user ;;
+      "[new system]")
+        add_system_user ;;
+      "[system]")
+        [ $system == "yes" ] && system="no" || system="yes" ;;
+      *)
+        edit_user "$CHOICE" ;;
+    esac
+  done
+}
+
+
+# Print a note for the summary if directory $1 is already there
+existing_home_note() {
+  if [ -e "$1" ] ; then
+    echo "$1 already exists. Its files and owner will not change."
+  fi
+}
+
+
+# Run the commands that create user $1, then open the user
+create_user() {
+  task_run
+  if [ $TASK_DONE -gt 0 ] ; then
+    USER_ITEM="$1"
+    edit_user "$1"
+  fi
+}
+
+
+add_user() {
+  local name="" fullname="" home="" shell="/bin/bash" password args note
+
+  while true ; do
+    form " Add a user " \
+         "Leave the home directory blank for /home/<username>, and the passwords blank to allow only SSH keys." \
+         "Username"        "$name"     0 \
+         "Full name"       "$fullname" 0 \
+         "Home directory"  "$home"     0 \
+         "Shell"           "$shell"    0 \
+         "Password"        ""          1 \
+         "Repeat password" ""          1 || return
+    name="${FIELDS[0]}"
+    fullname="${FIELDS[1]}"
+    home="${FIELDS[2]}"
+    shell="${FIELDS[3]}"
+    password="${FIELDS[4]}"
+    if ! check_username "$name" || ! check_fullname "$fullname" ||
+       { [ -n "$home" ] && ! check_home "$home" ; } || ! check_shell "$shell" ; then
+      show_error "$ERROR"
+      continue
+    fi
+    if [ "$password" != "${FIELDS[5]}" ] ; then
+      show_error "Passwords did not match, please enter again."
+      continue
+    fi
+
+    mapfile -t LIST_TAGS < <(group_names)
+    LIST_ITEMS=()
+    LIST_TICKED=()
+    while checklist " Groups for $name " "" ; do
+      args=(-m -U)
+      [ -n "$fullname" ] && args+=(-c "$fullname")
+      [ -n "$home" ] && args+=(-d "$home")
+      args+=(-s "$shell")
+      [ ${#LIST_TICKED[@]} -gt 0 ] && args+=(-G "$(join_comma "${LIST_TICKED[@]}")")
+      note=$(existing_home_note "${home:-/home/$name}")
+      task_new
+      task_add useradd "${args[@]}" "$name"
+      if [ -n "$password" ] ; then
+        task_add_password "$name" "$password"
+      else
+        note="Password: none, only SSH keys can log in${note:+$'\n'$note}"
+      fi
+      if task_confirm " Create user $name? " "Create" "$note" ; then
+        create_user "$name"
         return
       fi
-      if [ "$group" == " [new] " ] ; then
-        group=`$DIALOG --title " Enter the groupname to add "     \
-               --ok-label      "Add"              \
- 	           --cancel-label  "Exit"             \
- 	           --inputbox      ""            \
-	           8 50 "$user"`
-	    if [ $? != 0 ] ; then
-	      return
-	    fi
-	    if getent group "$group" > /dev/null ; then
-          $DIALOG --title " Warning "  \
-	        --msgbox "Group $group already exists. The user will be added to group \"$group\"!" \
-		    8 50
-	    fi
-      fi
+    done
+  done
+}
 
-      # Strip spaces
-      group=$(echo $group | tr -d " ")
 
-      if [ -n "$group" ] ; then
-	    create=`$DIALOG --title " Home directory " \
-        	    --menu ""                  \
-		        0 0 0                      \
-		        "C" "Create \"/home/$user\" and copy skeleton files" \
-		        "O" "Only create \"/home/$user\""         \
-		        "S" "Specify or create a special homedirectory..."`
-	    if [ $? != 0 ] ; then
-	      return
-	    fi
-	    if [ "$create" = "C" ] ; then
-	      HOMEARGS=(-d "/home/$user" -m -k /etc/skel)
-	    elif [ "$create" = "O" ] ; then
-	      HOMEARGS=(-d "/home/$user" -m)
-	    elif [ "$create" = "S" ] ; then
-          homedir=`$DIALOG --title " Enter the home directory  "     \
-                   --inputbox  "Enter the path to the home directory for \"$user\". You will have to create it and set permissions yourself." \
-	               8 50`
-	      if [ $? != 0 ] ; then
-	        return
-	      fi
-	      check_home_dir "$homedir" || return
-	      HOMEARGS=(-d "$homedir")
-        fi
-        if [ "$priv" == "Privilidged" ] ; then
-          # allocate a gid
-	      for (( N=0  ; N<100 ; N++ )) ; do
-	        if [ -z "$(cat /etc/group | cut -d: -f3 | grep "^$N$" )" ]; then
-	          break
-	        fi
-	      done
-	      if [ "$N" == "100" ]; then
-            $DIALOG --title " Error adding user "  \
-	                --msgbox "Unable to allocate a low GID for $group!" \
-		      8 50
-	        return 1
-	      else
-	        GROUPARGS=(-g "$N")
-	      fi
-	      # allocate a uid
-	      for (( N=0  ; N<100  ; N++ )) ; do
-	        if [ -z "$(getent passwd | cut -d: -f3 | grep "^$N$" )" ]; then
-	          break
-	        fi
-	      done
-	      if [ "$N" == "100" ]; then
-            $DIALOG --title " Error adding user "  \
-	                --msgbox "Unable to allocate a low UID for $user!" \
-		      8 50
-	        return 1
-	      else
-	        USERARGS=(-u "$N")
-	      fi
-	    else
-	      GROUPARGS=()
-	      USERARGS=(-s /bin/bash)
-	    fi
-	    # this is where we actually perform the task:
-	    if ! getent group "$group" > /dev/null ; then
-          exec_command groupadd "${GROUPARGS[@]}" "$group" || return
-	    fi
-	    exec_command useradd "${USERARGS[@]}" -g "$group" "${HOMEARGS[@]}" "$user" || return
-        edit_user_data $(getent passwd "$user" | cut -d: -f3)
-      else
-        $DIALOG --title " Error adding user "  \
-	            --msgbox "Group name must not be empty!" \
-		        8 50
-      fi
+add_system_user() {
+  local name="" fullname="" home="" shell args
+
+  for shell in /usr/sbin/nologin /sbin/nologin /bin/false ; do
+    [ -x "$shell" ] && break
+  done
+  while true ; do
+    form " Add a system user " "Leave the home directory blank to create none." \
+         "Username"       "$name"     0 \
+         "Full name"      "$fullname" 0 \
+         "Home directory" "$home"     0 \
+         "Shell"          "$shell"    0 || return
+    name="${FIELDS[0]}"
+    fullname="${FIELDS[1]}"
+    home="${FIELDS[2]}"
+    shell="${FIELDS[3]}"
+    if ! check_username "$name" || ! check_fullname "$fullname" ||
+       { [ -n "$home" ] && ! check_home "$home" ; } || ! check_shell "$shell" ; then
+      show_error "$ERROR"
+      continue
     fi
-  else
-    $DIALOG --title " Error adding user "  \
-            --msgbox "Username ID must not be empty!" \
-            8 50
-  fi
-}
 
-
-add_group_menu() {
-  local GROUPARGS=()
-
-  priv=`$DIALOG --title " Normal group ID for group ? " \
-                --menu ""                               \
-  	        0 0 0                                   \
-	        "Normal"      "First available (gid >= 100) " \
-	        "Privilidged" "Low gid number (gid < 100) "`
-  if [ $? != 0 ] ; then
-    return
-  fi
-  group=`$DIALOG --title " Enter the groupname to add "     \
-                --ok-label      "Add"              \
- 	        --cancel-label  "Exit"             \
- 	        --inputbox      ""                 \
-	       8 50`
-  if [ $? != 0 ] ; then
-    return
-  fi
-  if [ -n "$group" ] ; then
-    if getent group "$group" > /dev/null ; then
-      $DIALOG --title " Error adding group "  \
-              --msgbox "Group $group already exists" \
-	      8 50
-    else
-      if [ "$priv" == "Privilidged" ] ; then
-        # allocate a gid
-        for (( N=0  ; N<100 ; N++ )) ; do
-          if [ -z "$(cat /etc/group | cut -d: -f3 | grep "^$N$" )" ]; then
-	    break
-	  fi
-	done
-	if [ "$N" == "100" ]; then
-          $DIALOG --title " Error adding user "  \
-	          --msgbox "Unable to allocate a low GID for $group!" \
-	          8 50
-	  return 1
-	else
-	  GROUPARGS=(-g "$N")
-	fi
-      fi
-      exec_command groupadd "${GROUPARGS[@]}" "$group"
-    fi
-  fi
-}
-
-
-del_group_menu() {
- while true ; do
-  group=`$DIALOG --title " Select a group to delete " \
-                 --ok-label      "Delete"           \
-                 --cancel-label  "Exit"             \
-                 --menu "" 0 60 15                  \
-                $(list_groups_long)`
-  if [ $? != 0 ] ; then
-    return
-  fi
-  group=$(echo $group | tr -d " ")
-  if [ -n "$group" ] ; then
-    GROUPNAME=$(getent group $group | cut -d: -f1)
-    exec_command groupdel "$GROUPNAME"
-  fi
- done
-}
-
-
-edit_group_data() {
-  local result N UNM UNML=""
-
-  result=$($DIALOG --title " Add or Remove users " \
-                   --separate-output               \
-                   --checklist "" 0 0 0            \
-                   $(list_users_in_group $1)) || return
-  for N in $result ; do
-    UNM=$(getent passwd $(echo $N | tr -d " ") | cut -d: -f1)
-    if [ -n "$UNM" ] ; then
-      UNML="$UNML${UNML:+,}$UNM"
+    args=(-r -U)
+    [ -n "$fullname" ] && args+=(-c "$fullname")
+    [ -n "$home" ] && args+=(-d "$home" -m)
+    task_new
+    task_add useradd "${args[@]}" -s "$shell" "$name"
+    if task_confirm " Create user $name? " "Create" "$(existing_home_note "$home")" ; then
+      create_user "$name"
+      return
     fi
   done
-  exec_command gpasswd -M "$UNML" "$(getent group $1 | cut -d: -f1)"
 }
 
 
-edit_group_menu() {
- while true ; do
-  group=`$DIALOG --title " Select a group to edit " \
-                 --ok-label      "Edit"             \
-                 --cancel-label  "Exit"             \
-                 --menu "" 0 60 15                  \
-                $(list_groups_long)`
-  if [ $? != 0 ] ; then
+# The screen of one user
+edit_user() {
+  local name="$1" item="Details" groups
+
+  while load_user "$name" ; do
+    groups=$(join_comma "${U_GROUPS[@]}")
+    groups="${groups//,/, }"
+    menu " $U_NAME (UID $U_UID, group $U_GROUP) " "" "$item"  \
+         "Details"       "${U_FULLNAME:+$U_FULLNAME, }$U_HOME" \
+         "Password"      "$U_PASSWORD"                        \
+         "Shell"         "$U_SHELL"                           \
+         "Groups"        "${groups:-none}" \
+         "Primary group" "$U_GROUP"                           \
+         "SSH keys"      "$(ssh_keys_summary "$U_NAME")"      \
+         "Login"         "$U_LOGIN"                           \
+         "Other info"    "room and phone numbers"             \
+         "Delete"        "" || return
+    item="$CHOICE"
+    case "$CHOICE" in
+      "Details")
+        edit_user_details
+        # The name may have changed, even if a later command failed
+        if [ "$NEW_NAME" != "$name" ] && getent passwd "$NEW_NAME" > /dev/null ; then
+          name="$NEW_NAME"
+          USER_ITEM="$name"
+        fi ;;
+      "Password")
+        edit_user_password ;;
+      "Shell")
+        edit_user_shell ;;
+      "Groups")
+        edit_user_groups ;;
+      "Primary group")
+        edit_user_primary_group ;;
+      "SSH keys")
+        edit_ssh_keys "$U_NAME" ;;
+      "Login")
+        edit_user_login ;;
+      "Other info")
+        edit_user_info ;;
+      "Delete")
+        delete_user ;;
+    esac
+  done
+}
+
+
+# The functions below change the user that load_user read last
+
+# Sets NEW_NAME to the current name, or the new one if it was changed
+edit_user_details() {
+  local name="$U_NAME" fullname="$U_FULLNAME" home="$U_HOME" args ret
+
+  while true ; do
+    NEW_NAME="$U_NAME"
+    form " Details for $U_NAME " ""      \
+         "Username"       "$name"     0 \
+         "Full name"      "$fullname" 0 \
+         "Home directory" "$home"     0 || return
+    name="${FIELDS[0]}"
+    fullname="${FIELDS[1]}"
+    home="${FIELDS[2]}"
+    args=()
+
+    if [ "$name" != "$U_NAME" ] ; then
+      if [ -n "$name" ] && [ "$U_UID" == 0 ] ; then
+        show_error "$U_NAME can't be renamed."
+        continue
+      elif ! check_username "$name" ; then
+        show_error "$ERROR"
+        continue
+      fi
+      args+=(-l "$name")
+    fi
+    if [ "$fullname" != "$U_FULLNAME" ] ; then
+      if ! check_fullname "$fullname" ; then
+        show_error "$ERROR"
+        continue
+      fi
+      args+=(-c "$(make_gecos "$fullname" "$U_ROOM" "$U_WORKPHONE" "$U_HOMEPHONE" "$U_OTHER")")
+    fi
+    if [ "$home" != "$U_HOME" ] ; then
+      if ! check_home "$home" ; then
+        show_error "$ERROR"
+        continue
+      fi
+      args+=(-d "$home")
+      if [ -d "$U_HOME" ] && [ ! -e "$home" ] ; then
+        $DIALOG --title " Move the files? " --cr-wrap --no-nl-expand \
+                --yesno "Move the files from $U_HOME to $home?" 0 0
+        ret=$?
+        case $ret in
+          0) args+=(-m) ;;
+          1) ;;
+          *) continue ;;
+        esac
+      fi
+    fi
+    [ ${#args[@]} -gt 0 ] || return
+
+    task_new
+    task_add usermod "${args[@]}" "$U_NAME"
+    if [ "$name" != "$U_NAME" ] && [ "$U_GROUP" == "$U_NAME" ] ; then
+      task_add groupmod -n "$name" "$U_GROUP"
+    fi
+    if task_confirm " Change $U_NAME? " "Change" ; then
+      NEW_NAME="$name"
+      task_run
+      return
+    fi
+  done
+}
+
+
+edit_user_password() {
+  local text=""
+
+  if [ "$U_LOGIN" == "disabled" ] ; then
+    text="$U_NAME is disabled. Enable the login to let them in."
+  fi
+  while true ; do
+    form " Password for $U_NAME " "$text" \
+         "New password"    "" 1          \
+         "Repeat password" "" 1 || return
+    if [ -z "${FIELDS[0]}" ] ; then
+      show_error "The password can't be empty."
+    elif [ "${FIELDS[0]}" != "${FIELDS[1]}" ] ; then
+      show_error "Passwords did not match, please enter again."
+    else
+      task_new
+      task_add_password "$U_NAME" "${FIELDS[0]}"
+      task_run
+      return
+    fi
+  done
+}
+
+
+# Ask for confirmation and set the shell to $1. Fails if it is declined.
+change_shell() {
+  task_new
+  task_add usermod -s "$1" "$U_NAME"
+  task_confirm " Change $U_NAME? " "Change" || return
+  task_run
+  return 0
+}
+
+
+edit_user_shell() {
+  local shell item="[custom]" custom="$U_SHELL" rows=()
+
+  while read -r shell ; do
+    [ "${shell:0:1}" == "/" ] || continue
+    rows+=("$shell" "")
+    if [ "$shell" == "$U_SHELL" ] ; then
+      item="$shell"
+      custom=""
+    fi
+  done < /etc/shells
+  while true ; do
+    menu " Shell for $U_NAME " "" "$item" "${rows[@]}" "[custom]" "Enter another shell" || return
+    item="$CHOICE"
+    if [ "$item" != "[custom]" ] ; then
+      [ "$item" == "$U_SHELL" ] && return
+      change_shell "$item" && return
+      continue
+    fi
+    while input " Custom shell for $U_NAME " "Enter the full path of the shell." "$custom" ; do
+      custom="$INPUT"
+      if ! check_shell "$custom" ; then
+        show_error "$ERROR"
+      elif [ "$custom" == "$U_SHELL" ] || change_shell "$custom" ; then
+        return
+      fi
+    done
+  done
+}
+
+
+edit_user_groups() {
+  local name
+
+  LIST_TAGS=("${U_GROUPS[@]}")
+  LIST_ITEMS=()
+  while read -r name ; do
+    [[ "$name" == "$U_GROUP" || ",$(join_comma "${U_GROUPS[@]}")," == *",$name,"* ]] || LIST_TAGS+=("$name")
+  done < <(group_names)
+  LIST_TICKED=("${U_GROUPS[@]}")
+  while checklist " Groups for $U_NAME " "" ; do
+    [ "$(join_comma "${LIST_TICKED[@]}")" == "$(join_comma "${U_GROUPS[@]}")" ] && return
+    task_new
+    task_add usermod -G "$(join_comma "${LIST_TICKED[@]}")" "$U_NAME"
+    if task_confirm " Change $U_NAME? " "Change" ; then
+      task_run
+      return
+    fi
+  done
+}
+
+
+edit_user_primary_group() {
+  local name item="$U_GROUP" rows=()
+
+  while read -r name ; do
+    rows+=("$name" "")
+  done < <(group_names)
+  while menu " Primary group for $U_NAME " "" "$item" "${rows[@]}" ; do
+    item="$CHOICE"
+    [ "$item" == "$U_GROUP" ] && return
+    task_new
+    task_add usermod -g "$item" "$U_NAME"
+    if task_confirm " Change $U_NAME? " "Change" ; then
+      task_run
+      return
+    fi
+  done
+}
+
+
+# Both fail if the summary is declined
+enable_login() {
+  task_new
+  if [ "$U_PASSWORD" == "none" ] || [ "$U_PASSWORD" == "empty" ] ; then
+    # There is no password to unlock
+    task_add usermod -e "" "$U_NAME"
+  else
+    task_add usermod -U -e "" "$U_NAME"
+  fi
+  task_confirm " Enable login for $U_NAME? " "Enable" || return
+  task_run
+  return 0
+}
+
+
+disable_login() {
+  local warning options=()
+
+  warning=$(self_warning "$U_NAME")
+  [ -n "$warning" ] && options=(--defaultno)
+  task_new
+  task_add usermod -L -e 1 "$U_NAME"
+  task_confirm " Disable login for $U_NAME? " "Disable" \
+               "This also blocks SSH keys.${warning:+$'\n'$warning}" "${options[@]}" || return
+  task_run
+  return 0
+}
+
+
+edit_user_login() {
+  local item="Enable"
+
+  if [ "$U_UID" == 0 ] ; then
+    show_error "$U_NAME can't be disabled."
+  elif [ "$U_LOGIN" == "disabled" ] ; then
+    enable_login
+  elif [ "$U_PASSWORD" != "locked" ] ; then
+    disable_login
+  else
+    while menu " Login for $U_NAME " "" "$item"                          \
+               "Enable"  "Let $U_NAME log in with the old password again" \
+               "Disable" "Block SSH keys too" ; do
+      item="$CHOICE"
+      if [ "$item" == "Enable" ] ; then
+        enable_login && return
+      else
+        disable_login && return
+      fi
+    done
+  fi
+}
+
+
+edit_user_info() {
+  local room="$U_ROOM" work="$U_WORKPHONE" phone="$U_HOMEPHONE" other="$U_OTHER" gecos
+
+  while true ; do
+    form " Other info for $U_NAME " "" \
+         "Room"       "$room"  0      \
+         "Work phone" "$work"  0      \
+         "Home phone" "$phone" 0      \
+         "Other"      "$other" 0 || return
+    room="${FIELDS[0]}"
+    work="${FIELDS[1]}"
+    phone="${FIELDS[2]}"
+    other="${FIELDS[3]}"
+    if [[ "$room$work$phone$other" == *[:,]* ]] ; then
+      show_error "These fields can't contain a colon or a comma."
+      continue
+    fi
+    gecos=$(make_gecos "$U_FULLNAME" "$room" "$work" "$phone" "$other")
+    [ "$gecos" == "$(make_gecos "$U_GECOS")" ] && return
+    task_new
+    task_add usermod -c "$gecos" "$U_NAME"
+    if task_confirm " Change $U_NAME? " "Change" ; then
+      task_run
+      return
+    fi
+  done
+}
+
+
+delete_user() {
+  local item="Keep home" rows=("Keep home" "Keep $U_HOME")
+
+  if [ "$U_UID" == 0 ] ; then
+    show_error "$U_NAME can't be deleted."
     return
   fi
-  group=$(echo $group | tr -d " ")
-  if [ -n "$group" ] ; then
-    edit_group_data $(echo $group)
+  if [ -d "$U_HOME" ] && [ "$(stat -L -c %u "$U_HOME")" == "$U_UID" ] ; then
+    rows+=("Delete home" "Delete $U_HOME and the mailbox")
   fi
- done
+  while menu " Delete $U_NAME " "Other files owned by $U_NAME are kept." "$item" "${rows[@]}" ; do
+    item="$CHOICE"
+    task_new
+    if [ "$item" == "Delete home" ] ; then
+      task_add userdel -r "$U_NAME"
+    else
+      task_add userdel "$U_NAME"
+    fi
+    if task_confirm " Delete user $U_NAME? " "Delete" "$(self_warning "$U_NAME")" --defaultno ; then
+      task_run
+      return
+    fi
+  done
+}
+
+
+############################################################
+# Groups
+############################################################
+
+# The list of groups. GROUP_ITEM is the row the cursor starts on.
+groups_menu() {
+  local system="no" rows name rest gid members
+
+  GROUP_ITEM="[new]"
+  while true ; do
+    rows=("[new]" "Add a group")
+    [ $system == "yes" ] && rows+=("[new system]" "Add a system group")
+    while IFS=: read -r name rest gid members ; do
+      if [ $system == "yes" ] || ! is_system_group "$gid" ; then
+        rows+=("$name" "${members:0:40}")
+      fi
+    done < <(getent group | LC_ALL=C sort -t : -k 1,1)
+    if [ $system == "yes" ] ; then
+      rows+=("[system]" "Hide system groups")
+    else
+      rows+=("[system]" "Show system groups")
+    fi
+    menu " Groups " "" "$GROUP_ITEM" "${rows[@]}" || return
+    GROUP_ITEM="$CHOICE"
+    case "$CHOICE" in
+      "[new]")
+        add_group "group" ;;
+      "[new system]")
+        add_group "system group" -r ;;
+      "[system]")
+        [ $system == "yes" ] && system="no" || system="yes" ;;
+      *)
+        edit_group "$CHOICE" ;;
+    esac
+  done
+}
+
+
+# add_group KIND [GROUPADD-OPTION...]
+add_group() {
+  local kind="$1" name=""
+
+  shift
+  while input " Add a group " "Enter the name of the $kind." "$name" ; do
+    name="$INPUT"
+    if ! check_groupname "$name" ; then
+      show_error "$ERROR"
+      continue
+    fi
+    task_new
+    task_add groupadd "$@" "$name"
+    if task_confirm " Create group $name? " "Create" ; then
+      if task_run ; then
+        GROUP_ITEM="$name"
+        edit_group "$name"
+      fi
+      return
+    fi
+  done
+}
+
+
+# The screen of one group
+edit_group() {
+  local name="$1" item="Members" text members
+
+  while load_group "$name" ; do
+    text=""
+    if [ ${#G_PRIMARY[@]} -gt 0 ] ; then
+      text=$(join_comma "${G_PRIMARY[@]}")
+      text="Primary group of: ${text//,/, }"
+    fi
+    members=$(join_comma "${G_MEMBERS[@]}")
+    [ ${#members} -gt 40 ] && members="${members:0:37}..."
+    menu " $G_NAME (GID $G_GID) " "$text" "$item" \
+         "Members" "${members:-none}"            \
+         "Rename"  ""                            \
+         "Delete"  "" || return
+    item="$CHOICE"
+    case "$CHOICE" in
+      "Members")
+        edit_group_members ;;
+      "Rename")
+        rename_group
+        name="$NEW_NAME"
+        GROUP_ITEM="$name" ;;
+      "Delete")
+        delete_group ;;
+    esac
+  done
+}
+
+
+# The functions below change the group that load_group read last
+
+edit_group_members() {
+  local name rest uid gecos n
+  local tags=() items=() system_tags=() system_items=() member_items=()
+
+  while IFS=: read -r name rest uid rest gecos rest ; do
+    gecos="${gecos%%,*}"
+    for (( n=0 ; n<${#G_MEMBERS[@]} ; n++ )) ; do
+      if [ "${G_MEMBERS[n]}" == "$name" ] ; then
+        member_items[n]="$gecos"
+        continue 2
+      fi
+    done
+    if is_system_user "$uid" ; then
+      system_tags+=("$name")
+      system_items+=("$gecos")
+    else
+      tags+=("$name")
+      items+=("$gecos")
+    fi
+  done < <(getent passwd | LC_ALL=C sort -t : -k 1,1)
+  LIST_TAGS=("${G_MEMBERS[@]}" "${tags[@]}" "${system_tags[@]}")
+  LIST_ITEMS=("${member_items[@]}" "${items[@]}" "${system_items[@]}")
+  LIST_TICKED=("${G_MEMBERS[@]}")
+
+  while checklist " Members of $G_NAME " "" ; do
+    [ "$(join_comma "${LIST_TICKED[@]}")" == "$(join_comma "${G_MEMBERS[@]}")" ] && return
+    task_new
+    task_add gpasswd -M "$(join_comma "${LIST_TICKED[@]}")" "$G_NAME"
+    if task_confirm " Change $G_NAME? " "Change" ; then
+      task_run
+      return
+    fi
+  done
+}
+
+
+# Sets NEW_NAME to the current name, or the new one if it was changed
+rename_group() {
+  local name="$G_NAME"
+
+  NEW_NAME="$G_NAME"
+  if [ "$G_GID" == 0 ] ; then
+    show_error "This group can't be renamed."
+    return
+  fi
+  while input " Rename group $G_NAME " "Enter the new name of the group." "$name" ; do
+    name="$INPUT"
+    [ "$name" == "$G_NAME" ] && return
+    if ! check_groupname "$name" ; then
+      show_error "$ERROR"
+      continue
+    fi
+    task_new
+    task_add groupmod -n "$name" "$G_NAME"
+    if task_confirm " Change $G_NAME? " "Change" ; then
+      task_run && NEW_NAME="$name"
+      return
+    fi
+  done
+}
+
+
+delete_group() {
+  local users
+
+  if [ "$G_GID" == 0 ] ; then
+    show_error "This group can't be deleted."
+  elif [ ${#G_PRIMARY[@]} -gt 0 ] ; then
+    users=$(join_comma "${G_PRIMARY[@]}")
+    show_error "$G_NAME is the primary group of ${users//,/, }. Change their primary group first."
+  else
+    task_new
+    task_add groupdel "$G_NAME"
+    task_confirm " Delete group $G_NAME? " "Delete" "" --defaultno && task_run
+  fi
 }
 
 
 main_menu() {
- while true ; do
-  action=`$DIALOG --title " Select an Option "      \
-                  --ok-label  "Go"                \
-		  --cancel-label "Exit"           \
-		  --menu                          \
-		  ""                              \
-		  0 0 0                           \
-		  " UserAdd "  " Add a new user "                        \
-		  " UserDel "  " Delete an existing user "               \
-		  " UserEdit " " Modify an existing user's properties "  \
-		  " ======== " ""                                        \
-		  " GroupAdd " " Add a new group "                       \
-		  " GroupDel " " Delete an existing group "              \
-		  " GroupEdit " " Modify a existing group's members "`
-  if [ $? != 0 ] ; then
-    return
-  fi
-  if [ "$action" == " UserAdd " ] ; then
-    add_user_menu
-  elif [ "$action" == " UserDel " ] ; then
-    del_user_menu
-  elif [ "$action" == " UserEdit " ] ; then
-    edit_user_menu
-  elif [ "$action" == " GroupAdd " ] ; then
-    add_group_menu
-  elif [ "$action" == " GroupDel " ] ; then
-    del_group_menu
-  elif [ "$action" == " GroupEdit " ] ; then
-    edit_group_menu
-  fi
- done
+  local item="Users"
+
+  load_ranges
+  while MENU_BACK="Exit" menu " Select an Option " "" "$item" \
+        "Users"  "Add, change and delete users"  \
+        "Groups" "Add, change and delete groups" ; do
+    item="$CHOICE"
+    case "$CHOICE" in
+      "Users")
+        users_menu ;;
+      "Groups")
+        groups_menu ;;
+    esac
+  done
 }
 
 
+
+if [ "${BASH_SOURCE[0]}" == "$0" ] && [ "$(id -u)" != 0 ] ; then
+  echo "luser must be run as root" >&2
+  exit 1
+fi
 
 . /etc/lunar/config
 [ -n "$BOOTSTRAP" ] && . $BOOTSTRAP

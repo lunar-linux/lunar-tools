@@ -7,8 +7,7 @@ LUSER=/src/prog/luser
 DLG=/tmp/dlg
 
 T_MAIN=" Select an Option "
-T_USERS=" Select a user to edit "
-T_PROPS=" Select a property to edit "
+T_USERS=" Users "
 T_KEYS=" SSH keys for alice "
 T_ADD=" Add an SSH key for alice "
 T_CONFIRM=" Delete SSH key "
@@ -46,6 +45,10 @@ useradd -m -s /bin/bash alice
 useradd -m -s /bin/bash bob
 chmod 0755 /home/alice /home/bob
 AHOME=/home/alice
+t_props() { # t_props USER: the title of the user's screen
+  printf ' %s (UID %s, group %s) ' "$1" "$(id -u "$1")" "$(id -gn "$1")"
+}
+T_PROPS=$(t_props alice)
 SSHDIR=$AHOME/.ssh
 AK=$SSHDIR/authorized_keys
 
@@ -68,7 +71,7 @@ import os, select, subprocess, sys, termios, tty
 D = '/tmp/dlg'
 args = sys.argv[1:]
 WIDGETS = ('--menu', '--inputbox', '--yesno', '--msgbox', '--textbox',
-           '--passwordbox', '--checklist', '--radiolist', '--infobox')
+           '--passwordbox', '--checklist', '--radiolist', '--infobox', '--mixedform')
 WITH_VALUE = ('--title', '--backtitle', '--ok-label', '--cancel-label', '--default-item',
               '--default-button', '--max-input', '--yes-label', '--no-label',
               '--extra-label', '--exit-label', '--help-label')
@@ -180,7 +183,7 @@ else:
     ok = title == want
 if not ok:
     broken('unexpected dialog (step %d expects %r, action %s): %s' % (n, want, action, describe()))
-need = {'pick': ('menu',), 'typed': ('inputbox', 'passwordbox'), 'keep': ('inputbox',),
+need = {'pick': ('menu',), 'typed': ('inputbox', 'mixedform', 'checklist'), 'keep': ('inputbox',),
         'paste': ('inputbox',), 'yes': ('yesno',), 'no': ('yesno',),
         'msg': ('msgbox',), 'results': ('textbox',)}
 if action in need and kind not in need[action]:
@@ -285,17 +288,21 @@ step() {
 step_rest() { step '*rest' cancel; }
 
 open_props() { # open_props USER
-  step "$T_MAIN" pick "UserEdit"
-  step "$T_USERS" pick "$(id -u "$1")"
+  T_PROPS=$(t_props "$1")
+  step "$T_MAIN" pick "Users"
+  if [ "$1" != root ] && [ "$(id -u "$1")" -lt 1000 ]; then
+    step "$T_USERS" pick "[system]"
+  fi
+  step "$T_USERS" pick "$1"
 }
 close_all() {
   step "$T_PROPS" cancel
   step "$T_USERS" cancel
   step "$T_MAIN" cancel
 }
-open_keys() { # alice's SSHKEYS; the next dialog is the key list
+open_keys() { # alice's SSH keys; the next dialog is the key list
   open_props alice
-  step "$T_PROPS" pick SSHKEYS
+  step "$T_PROPS" pick "SSH keys"
 }
 close_keys() {
   step "$T_KEYS" cancel
@@ -385,9 +392,9 @@ prop_value() { # prop_value STEP TAG
 }
 assert_sshkeys_row() { # assert_sshkeys_row STEP VALUE
   local tags
-  tags=" $(cut -f1 "$DLG/log/$1/items" | tr '\n' ' ')"
-  assert_contains "$tags" " SHELL SSHKEYS LOCK " "SSHKEYS row between SHELL and LOCK"
-  assert_eq "$(prop_value "$1" SSHKEYS)" "$2" "SSHKEYS value"
+  tags="|$(cut -f1 "$DLG/log/$1/items" | tr '\n' '|')"
+  assert_contains "$tags" "|Primary group|SSH keys|Login|" "SSH keys row between Primary group and Login"
+  assert_eq "$(prop_value "$1" "SSH keys")" "$2" "SSH keys value"
 }
 
 assert_content() { # assert_content PATH EXACT_BYTES

@@ -1,7 +1,7 @@
 #!/bin/bash
 . "$(dirname "$0")/helpers.sh"
 
-# AC-1: the property menu shows an SSHKEYS row with a count
+# AC-1: the user's screen shows an SSH keys row with a count
 check() { # check VALUE
   new_run
   open_props alice

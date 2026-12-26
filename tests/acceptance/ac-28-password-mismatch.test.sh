@@ -8,13 +8,10 @@ matches() { # matches PASSWORD: is it alice's password?
 ! matches 'Third-pass-33' || fail "test setup: password already set"
 
 open_props alice
-step "$T_PROPS" pick PASSWORD
-step " Password options " pick Change
-step "text:New Password:" typed 'First-pass-11'
-step "text:Verify Password:" typed 'Other-pass-22'
+step "$T_PROPS" pick Password
+step " Password for alice " typed $'First-pass-11\nOther-pass-22'
 step '*any' msg; msg=$STEP
-step "text:New Password:" typed 'Third-pass-33'
-step "text:Verify Password:" typed 'Third-pass-33'
+step " Password for alice " typed $'Third-pass-33\nThird-pass-33'
 close_all
 run_luser
 assert_msg "$msg" "Passwords did not match, please enter again."

@@ -11,7 +11,7 @@ check() { # check ERROR
   before=$(watched)
   new_run
   open_props alice
-  step "$T_PROPS" pick SSHKEYS; props=$STEP
+  step "$T_PROPS" pick "SSH keys"; props=$STEP
   step "$T_ERR" msg; err=$STEP
   close_all # the next dialog after the error is the property menu again
   run_luser

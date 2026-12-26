@@ -1,7 +1,7 @@
 #!/bin/bash
 . "$(dirname "$0")/helpers.sh"
 
-# AC-27: root, a system user, a locked user and a user just created through UserAdd
+# AC-27: root, a system user, a locked user and a user just created in luser
 useradd -r -m -d /var/lib/svc -s /usr/sbin/nologin svc
 useradd -m -s /bin/bash locked
 passwd -l locked >/dev/null
@@ -13,7 +13,7 @@ saved_for() { # saved_for USER HOME
   assert_eq "$(stat -c %U "$2/.ssh")" "$1" "owner of .ssh"
 }
 ssh_add_steps() { # from the property menu of USER
-  step "$T_PROPS" pick SSHKEYS
+  step "$T_PROPS" pick "SSH keys"
   step " SSH keys for $1 " pick "[new]"
   step " Add an SSH key for $1 " typed "$ED1 $1"
   step " SSH keys for $1 " cancel
@@ -31,22 +31,17 @@ for u in root svc locked; do
 done
 assert_eq "$(getent passwd root | cut -d: -f6)" "/root" "root home"
 
-CASE="user created through UserAdd"
+CASE="user created in luser"
 new_run
-step "$T_MAIN" pick "UserAdd"
-step " Normal user ID for user ? " pick "Normal"
-step " Enter the username to add " typed "carol"
-step " Enter the primary group name for carol " pick "[new]"
-step " Enter the groupname to add " typed "carol"
-step " Home directory " pick "C"
-step " About to execute command " yes   # groupadd
-step " Results " results
-step " About to execute command " yes   # useradd
-step " Results " results
+T_PROPS=" carol (UID $(($(id -u locked) + 1)), group carol) "
+step "$T_MAIN" pick "Users"
+step "$T_USERS" pick "[new]"
+step " Add a user " typed $'carol\n\n\n/bin/bash\n\n'
+step " Groups for carol " typed ""
+step " Create user carol? " yes
 ssh_add_steps carol
 props=$((STEP - 3))
-step "$T_PROPS" cancel
-step "$T_MAIN" cancel
+close_all
 run_luser
 assert_sshkeys_row "$props" "none"
 saved_for carol /home/carol
