@@ -38,7 +38,7 @@ msgbox() {
 ############################################################
 # SSH keys (~/.ssh/authorized_keys)
 #
-# The functions up to edit_ssh_keys never open a dialog. They
+# The functions before ssh_key_input never open a dialog. They
 # report problems by setting KEY_ERROR and returning non-zero.
 ############################################################
 
@@ -315,7 +315,14 @@ ssh_keys_save() {
       mkdir -m 0700 -- "$SK_DIR" || exit 1
     fi
     if [ "$(stat -c %u:%g -- "$SK_DIR")" != "$SK_UID:$SK_GID" ] ; then
-      chown -h -- "$SK_UID:$SK_GID" "$SK_DIR" || exit 1
+      # Enter the directory first, so that chown can not hit anything else that
+      # is put in its place, and make sure we did not follow a symlink
+      real=$(cd -- "$SK_HOME" && pwd -P) && cd -- "$SK_DIR" || exit 1
+      if [ "$(pwd -P)" != "${real%/}/.ssh" ] ; then
+        echo "$SK_DIR was replaced"
+        exit 1
+      fi
+      chown -- "$SK_UID:$SK_GID" . || exit 1
     fi
     chroot --userspec="$SK_USER" / /bin/sh -c '
       umask 077
@@ -374,6 +381,7 @@ ssh_keys_splice() {
 ssh_keys_change() {
   local old new ret
 
+  KEY_ERROR="Could not create a temporary file."
   temp_create old "sshkeys" || return 2
   if ! temp_create new "sshkeys" ; then
     temp_destroy "$old"

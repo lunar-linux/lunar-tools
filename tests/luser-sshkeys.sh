@@ -242,8 +242,16 @@ usermod -g alice alice ; ssh_keys_user alice
 mkdir -m 0755 /etc/rootdir ; echo secret > /etc/rootdir/authorized_keys
 rm -rf $DIR ; ln -s /etc/rootdir $DIR ; echo evil > /tmp/evil
 ( ssh_keys_path_check() { : ; } ; ssh_keys_save /tmp/evil )
+is "race: message" "Could not save the SSH keys for alice: $DIR was replaced" \
+   "$(ssh_keys_path_check() { : ; } ; ssh_keys_save /tmp/evil ; echo "$KEY_ERROR" | paste -sd' ')"
 is "race: target content" "secret" "$(cat /etc/rootdir/authorized_keys)"
 is "race: target owner" "root:root 755 root:root 644" "$(stat -c '%U:%G %a' /etc/rootdir /etc/rootdir/authorized_keys | paste -sd' ')"
+
+# A home that is itself reached through a symlink is fine
+rm -rf $DIR ; ln -s /home/alice /home/link ; usermod -d /home/link alice ; ssh_keys_user alice
+install -d -o root -g root $DIR
+is "symlinked home" "0 " "$(try add "$ED1 a")" ; has "symlinked home" "$ED1 a\n"
+usermod -d /home/alice alice ; ssh_keys_user alice
 
 SK_BACKUP=$(getent passwd alice | cut -d: -f6)
 install -d -o alice -g alice /small/alice ; usermod -d /small/alice alice ; ssh_keys_user alice
