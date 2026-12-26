@@ -48,6 +48,7 @@ The tests for `luser` need Docker, since they create real users and check file o
 ```bash
 bash tests/acceptance/run.sh tests/luser-sshkeys.sh                     # SSH key unit tests
 bash tests/acceptance/run.sh tests/luser-accounts.sh                    # user and group tests
+bash tests/acceptance/run.sh tests/luser-forms.sh                       # keys in the real dialog forms
 ls tests/acceptance*/ac-*.test.sh | xargs -P 4 -n 1 bash tests/acceptance/run.sh   # acceptance tests
 ```
 

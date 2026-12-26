@@ -952,6 +952,22 @@ menu() {
 }
 
 
+# Print the dialog settings for forms: those that dialog would read itself, and
+# Tab and Shift+Tab to move between the fields instead of to the buttons.
+form_settings() {
+  local file
+
+  for file in "$DIALOGRC" "$HOME/.dialogrc" /etc/dialogrc ; do
+    if [ -f "$file" ] && [ -r "$file" ] ; then
+      cat -- "$file"
+      break
+    fi
+  done
+  printf '\n%s\n' "bindkey formfield TAB form_NEXT" \
+                   "bindkey formfield BTAB form_PREV"
+}
+
+
 # form TITLE TEXT LABEL VALUE TYPE [LABEL VALUE TYPE...]: sets FIELDS
 #
 # TYPE is 0 for text and 1 for a password. Never pass a typed password as
@@ -967,7 +983,8 @@ form() {
     values+=("$2")
     shift 3
   done
-  output=$($DIALOG --title "$title" --insecure --cancel-label "Back" \
+  output=$(DIALOGRC=<(form_settings) \
+           $DIALOG --title "$title" --insecure --cancel-label "Back" \
                    --mixedform "$text" 0 0 0 "${args[@]}") || return
   mapfile -t FIELDS <<< "$output"
   # Remove the space dialog_escape may have added
