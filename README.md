@@ -12,7 +12,7 @@ A collection of system administration tools for [Lunar Linux](https://lunar-linu
 - **lnet** -- Network configuration. Ncurses frontend for managing network devices, gateways, routing, hostname, and DNS.
 - **lservices** -- Startup services. Ncurses interface to start, stop, enable, and disable startup services.
 - **ltime** -- Timezone management. Change timezone and GMT/localtime settings.
-- **luser** -- User administration. Ncurses tool for managing passwd, shadow, and group files.
+- **luser** -- User administration. Ncurses tool for managing passwd, shadow, and group files, and the SSH keys in a user's `~/.ssh/authorized_keys`.
 - **installkernel** -- Kernel installation. Install kernels and modules from a kernel source tree with bootloader updates.
 - **run-parts** -- Run all scripts in a directory.
 
@@ -42,6 +42,15 @@ make build-tools GOARCH=386        # cross-compile for i686
 cd tools/llint && go test ./...    # run llint tests
 cd tools/llint && go vet ./...     # static analysis
 ```
+
+The tests for `luser` need Docker, since they create real users and check file ownership in a container:
+
+```bash
+bash tests/acceptance/run.sh tests/luser-sshkeys.sh                     # unit tests
+ls tests/acceptance/ac-*.test.sh | xargs -P 4 -n 1 bash tests/acceptance/run.sh   # acceptance tests
+```
+
+They are not part of the release workflow, so run them locally after changing `luser`.
 
 ### Installing
 
