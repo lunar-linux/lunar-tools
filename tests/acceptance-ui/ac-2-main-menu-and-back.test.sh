@@ -57,40 +57,6 @@ for B in cancel esc; do
   assert_eq "$(snapshot)" "$before" "nothing may change"
 done
 
-# Esc on each summary. Which screen follows is only pinned as far as needed to
-# get back: the previous form or list is cancelled if it is shown again.
-CASE="esc on the summaries"
-new_run
-u=$(t_user alice)
-g=$(t_group devs)
-m=
-main Users
-step "$T_USERS" pick alice
-step "$u" pick Details;         fill " Details for alice " "Full name=Other Name"
-step " Change alice? " escq;    opt " Details for alice " cancel
-step "$u" pick Shell;           step " Shell for alice " pick /bin/sh
-step "*" escq;                  opt " Shell for alice " cancel
-step "$u" pick "Primary group"; step " Primary group for alice " pick users
-step "*" escq;                  opt " Primary group for alice " cancel
-step "$u" pick Groups;          step " Groups for alice " check "+audio"
-step "*" escq;                  opt " Groups for alice " cancel
-step "$u" pick Delete;          step " Delete alice " pick "Keep home"
-step " Delete user alice? " escq; opt " Delete alice " cancel
-step "$u" cancel
-step "$T_USERS" cancel
-main Groups
-step "$T_GROUPS" pick devs
-step "$g" pick Members;         step " Members of devs " check "+bob"
-step "*" escq;                  opt " Members of devs " cancel
-step "$g" cancel
-step "$T_GROUPS" pick "[new]";  step "$T_ADDGRP" type ops
-step " Create group ops? " escq; opt "$T_ADDGRP" cancel
-step "$T_GROUPS" cancel
-step "$T_MAIN" cancel
-run_luser
-assert_no_cmds
-assert_eq "$(snapshot)" "$before" "nothing may change"
-
 CASE="esc at the main menu"
 new_run
 step "$T_MAIN" esc

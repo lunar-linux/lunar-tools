@@ -78,7 +78,7 @@ open_user alice
 step "$T" pick Groups
 step "$C" check "+wheel -audio"
 step "*" no
-opt "$C" cancel
+step "$C" cancel
 step "$T" cancel
 step "$T_USERS" pick bob
 step " bob (UID 1001, group bob) " pick Groups

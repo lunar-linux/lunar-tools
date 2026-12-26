@@ -201,7 +201,7 @@ begin
 open_user alice
 step "$T" pick "Other info"
 fill " Other info for alice " 'Room=r"1' "Work phone=w'2" 'Home phone=$(touch /tmp/ran)' 'Other=;o\x `touch /tmp/ran`'
-opt "*" yes
+step "*" yes
 close_user alice
 run_luser
 notrun

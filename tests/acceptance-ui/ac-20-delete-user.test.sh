@@ -23,6 +23,7 @@ delete() {
   step "$T_USERS" cancel; list=$STEP
   step "$T_MAIN" cancel
   run_luser
+  assert_summarised
   assert_eq "$(dlg $q defaultno)" yes "No preselected"
   assert_no_user alice
   assert_eq "$(tags $list)" "$(printf '%s\n' '[new]' bob root '[system]')" "user list after deleting"
@@ -55,7 +56,7 @@ open_user alice
 step "$T" pick Delete
 step "$M" pick "Delete home"
 step "$Q" no; q=$STEP
-opt "$M" cancel
+step "$M" cancel
 close_user alice
 run_luser
 unset SUDO_USER

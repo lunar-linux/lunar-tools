@@ -100,7 +100,7 @@ want=$(rows bob)
 open_devs
 step "$C" check "+al"
 step "*" no
-opt "$C" cancel
+step "$C" cancel
 step "$G" cancel
 step "$T_GROUPS" pick ops
 step " ops (GID 1005) " pick Members

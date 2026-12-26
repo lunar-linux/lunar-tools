@@ -71,7 +71,7 @@ before=$(snapshot)
 open_group devs
 step "$G" pick Delete
 step "$Q" no; q=$STEP
-opt "$G" cancel
+step "$G" cancel
 leave_groups
 run_luser
 assert_eq "$(dlg $q defaultno)" yes "No preselected"
