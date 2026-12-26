@@ -10,6 +10,7 @@ fail_nth() { echo "$1" > "$DLG/fail_at"; }
 nth() { sed -n "$1p" "$DLG/cmds"; }
 check_error() { # check_error STEP N: command N failed, 1..N-1 succeeded
   local text failed i
+  assert_summarised
   assert_eq "$(dlg "$1" type)" msgbox "error dialog"
   assert_eq "$(dlg "$1" title)" "$T_ERR" "error title"
   text=$(dlg "$1" norm)
@@ -118,6 +119,7 @@ step "$T" cancel; screen=$STEP
 leave_users
 run_luser
 check_error $err 1
+assert_contains "$(dlg $err norm)" "$(nth 1)" "failed command"
 assert_row $screen Shell /bin/bash
 
 CASE="success shows no result box"
@@ -130,5 +132,6 @@ step " Change alice? " yes
 step " alicia (UID 1000, group alicia) " cancel
 leave_users
 run_luser
+assert_summarised
 assert_eq "$(pw alicia 3)" 1000 "renamed"
 pass

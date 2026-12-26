@@ -25,6 +25,7 @@ change() {
   step "$T" cancel; screen=$STEP
   leave_users
   run_luser
+  assert_summarised
 }
 
 CASE="tick wheel"
@@ -54,6 +55,19 @@ for how in ok cancel esc; do
   assert_no_cmds
   assert_eq "$(snapshot)" "$before" "nothing changes"
 done
+
+CASE="current groups sorted by name"
+restore_state; new_run
+for g in zulu mike bravo; do groupadd "$g"; done
+usermod -G zulu,bravo,audio alice   # /etc/group order: audio, zulu, bravo
+want=$(expected alice)
+assert_eq "$(head -n 3 <<<"$want" | tr '\n' ' ')" "audio:on bravo:on zulu:on " "setup"
+open_user alice
+step "$T" pick Groups
+step "$C" cancel; list=$STEP
+close_user alice
+run_luser
+assert_eq "$(checks $list)" "$want" "checklist"
 
 CASE="choices do not carry over"
 restore_state; new_run

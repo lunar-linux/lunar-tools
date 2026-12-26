@@ -15,6 +15,7 @@ step "*" yes; sum=$STEP
 step " alice (UID 1000, group users) " cancel; screen=$STEP
 leave_users
 run_luser
+assert_summarised
 # shellcheck disable=SC2046
 assert_menu $menu "$M" $(cut -d: -f1 /etc/group | sort)
 assert_cursor $menu alice

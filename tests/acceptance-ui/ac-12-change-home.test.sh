@@ -25,6 +25,7 @@ start /srv/alice
 step "$Q" yes
 accept
 run_luser
+assert_summarised
 assert_text $summary /srv/alice
 assert_eq "$(pw alice 6)" /srv/alice "home setting"
 [ ! -e /home/alice ] || fail "/home/alice still exists"
@@ -38,6 +39,7 @@ start /srv/alice
 step "$Q" no
 accept
 run_luser
+assert_summarised
 assert_eq "$(pw alice 6)" /srv/alice "home setting"
 assert_eq "$(listing /home/alice)" "$files" "files stay"
 [ ! -e /srv/alice ] || fail "/srv/alice was created"
@@ -61,6 +63,7 @@ files=$(listing /home/alice /srv/old)
 start /srv/old
 accept
 run_luser
+assert_summarised
 assert_eq "$(pw alice 6)" /srv/old "home setting"
 assert_eq "$(listing /home/alice /srv/old)" "$files" "both directories untouched"
 
@@ -72,6 +75,7 @@ for new in /srv/alice /srv/old; do
   start "$new"
   accept
   run_luser
+  assert_summarised
   assert_eq "$(pw alice 6)" "$new" "home setting"
   [ ! -e /home/alice ] || fail "/home/alice was created"
 done

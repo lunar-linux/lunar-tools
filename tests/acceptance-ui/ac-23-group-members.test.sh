@@ -30,6 +30,7 @@ change() {
   step "$G" cancel
   leave_groups
   run_luser
+  assert_summarised
 }
 
 CASE="group screen and checklist"
@@ -48,6 +49,20 @@ assert_no_text $screen "Primary group of"
 assert_eq "$(checks $list)" "$want" "checklist"
 assert_no_cmds
 assert_eq "$(snapshot)" "$before" "OK without a change does nothing"
+
+CASE="current members sorted by name"
+restore_state; new_run
+useradd -M -N zed
+useradd -M -N amy
+gpasswd -M zed,amy,alice devs >/dev/null   # neither list nor passwd order is sorted
+assert_eq "$(gr devs 4)" zed,amy,alice "setup"
+want=$(rows alice amy zed)
+open_devs
+step "$C" cancel; list=$STEP
+step "$G" cancel
+leave_groups
+run_luser
+assert_eq "$(checks $list)" "$want" "checklist"
 
 CASE="set exactly the ticked users"
 restore_state

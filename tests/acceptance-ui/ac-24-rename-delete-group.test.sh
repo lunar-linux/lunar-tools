@@ -16,10 +16,11 @@ begin
 open_group devs
 step "$G" pick Rename
 step "$R" type ops; input=$STEP
-opt "*" yes
+step "*" yes
 opt " ops (GID 1004) " cancel
 leave_groups
 run_luser
+assert_summarised
 assert_eq "$(dlg $input type)" inputbox "input dialog"
 assert_eq "$(dlg $input init)" devs "filled with the current name"
 assert_no_group devs
@@ -59,6 +60,7 @@ step "$Q" yes; q=$STEP
 step "$T_GROUPS" cancel; list=$STEP
 step "$T_MAIN" cancel
 run_luser
+assert_summarised
 assert_eq "$(dlg $q defaultno)" yes "No preselected"
 assert_no_group devs
 tags $list | grep -qx devs && fail "devs still listed"

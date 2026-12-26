@@ -15,6 +15,7 @@ rename() {
   step " $1 (UID 1000, group $2) " cancel; screen=$STEP
   leave_users
   run_luser
+  assert_summarised
   assert_no_user alice
   assert_eq "$(pw "$1" 3)" 1000 "UID"
   assert_eq "$(pw "$1" 6)" /home/alice "home stays"
@@ -34,6 +35,13 @@ CASE="valid name _a-1"
 restore_state
 rename _a-1 _a-1
 assert_eq "$(gr _a-1 3)" 1000 "GID"
+
+CASE="valid name of 32 characters"
+restore_state
+N32=abcdefghijklmnopqrstuvwxyz012345
+assert_eq "${#N32}" 32 "setup"
+rename $N32 $N32
+assert_eq "$(gr $N32 3)" 1000 "GID"
 
 CASE="primary group users"
 restore_state

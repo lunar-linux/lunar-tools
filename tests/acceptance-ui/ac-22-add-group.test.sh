@@ -19,6 +19,7 @@ add() {
   step "re: $1 \\(GID [0-9]+\\) " cancel; screen=$STEP
   leave_groups
   run_luser
+  assert_summarised
   assert_eq "$(dlg $input type)" inputbox "input dialog"
   local gid
   gid=$(gr "$1" 3)

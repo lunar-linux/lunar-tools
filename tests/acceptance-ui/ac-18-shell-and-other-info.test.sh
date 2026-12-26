@@ -18,6 +18,7 @@ shell
 step "$S" pick /bin/sh; list=$STEP
 step "*" yes; sum=$STEP
 end
+assert_summarised
 assert_eq "$(tags $list | sort)" "$(printf '%s\n' /bin/bash /bin/rbash /bin/sh '[custom]' | sort)" "shells listed"
 if [ "$(dlg $list type)" = radiolist ]; then
   assert_eq "$(ticked $list)" "/bin/bash " "current shell selected"
@@ -44,6 +45,7 @@ step "$S" pick "[custom]"
 step "$CS" type /bin/dash
 step "*" yes
 end
+assert_summarised
 assert_eq "$(pw alice 7)" /bin/dash "shell"
 
 for bad in /no/such bash; do
@@ -67,8 +69,9 @@ info() {
   open_user alice
   step "$T" pick "Other info"
   fill "$O" "$@"; form=$STEP
-  opt "*" yes
+  step "*" yes
   end
+  assert_summarised
 }
 gecos() { # the five comma separated parts, however many are stored
   pw alice 5 | awk -F, '{ printf "%s|%s|%s|%s|%s", $1, $2, $3, $4, $5 }'

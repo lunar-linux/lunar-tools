@@ -90,6 +90,66 @@ for x in "${INPUTS[@]}"; do
   assert_no_cmds
 done
 
+# system_form Field=value...: from the system user form
+system_form() {
+  go_users
+  step "$T_USERS" pick "[system]"
+  step "$T_USERS" pick "[new system]"
+  fill "$T_ADDSYS" "$@"
+}
+refused_system() { # refused_system MESSAGE Field=value...
+  local msg=$1 before
+  shift
+  begin
+  before=$(snapshot)
+  system_form "$@"
+  step "$T_ERR" ok; err=$STEP
+  opt "$T_ADDSYS" cancel
+  leave_users
+  run_luser
+  notrun
+  assert_error $err "$msg"
+  assert_no_cmds
+  assert_eq "$(snapshot)" "$before" "nothing changes"
+}
+for x in "${INPUTS[@]}"; do
+  CASE="system user, username '$x'"
+  refused_system "$BAD_NAME" "Username=$x"
+  CASE="system user, shell '$x'"
+  refused_system "The shell $x is not valid." Username=svc1 "Shell=$x"
+done
+
+CASE="system user: full name and home"
+begin
+HOME_TYPED='/srv/s"o'\''m $(touch /tmp/ran);\e'
+system_form Username=svc1 "Full name=$V" "Home directory=$HOME_TYPED"
+opt " Groups for svc1 " ok
+step "*" yes
+opt "re: svc1 \\(UID [0-9]+, group svc1\\) " cancel
+leave_users
+run_luser
+notrun
+assert_summarised
+assert_eq "$(pw svc1 5 | cut -d, -f1)" "$V" "full name stored as typed"
+assert_eq "$(pw svc1 6)" "$HOME_TYPED" "home stored as typed"
+[ -d "$HOME_TYPED" ] || fail "home not created under the typed name"
+
+CASE="SSH key comment"
+begin
+chmod 0755 /home/alice
+ssh-keygen -q -t ed25519 -N '' -C x -f /tmp/key26
+KEY="$(cut -d' ' -f1,2 /tmp/key26.pub) "'"x" $(touch /tmp/ran) ; '\''y'\'
+open_user alice
+step "$T" pick "SSH keys"
+step " SSH keys for alice " pick "[new]"
+step " Add an SSH key for alice " type "$KEY"
+step " SSH keys for alice " cancel
+close_user alice
+run_luser
+notrun
+printf '%s\n' "$KEY" | cmp -s - /home/alice/.ssh/authorized_keys \
+  || fail "key not stored as typed: $(cat /home/alice/.ssh/authorized_keys 2>&1)"
+
 CASE="add form: full name, home, password"
 begin
 HOME_TYPED='/srv/h"o'\''m $(touch /tmp/ran);\e'

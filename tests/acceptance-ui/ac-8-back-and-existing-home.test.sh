@@ -2,7 +2,7 @@
 # AC-8: Going back while adding, and an existing home
 . "$(dirname "$0")/helpers.sh"
 save_state
-FIELDS=(Username=carol "Full name=Carol White" Shell=/bin/bash Password=Sekret-1 "Repeat password=Sekret-1")
+FIELDS=(Username=carol "Full name=Carol White" Shell=/bin/sh Password=Sekret-1 "Repeat password=Sekret-1")
 
 for B in cancel esc; do
   CASE="back with $B"
@@ -21,7 +21,7 @@ for B in cancel esc; do
   assert_field $form Username carol
   assert_field $form "Full name" "Carol White"
   assert_field $form "Home directory" /srv/carol
-  assert_field $form Shell /bin/bash
+  assert_field $form Shell /bin/sh
   assert_field $form Password ""
   assert_field $form "Repeat password" ""
   assert_no_cmds

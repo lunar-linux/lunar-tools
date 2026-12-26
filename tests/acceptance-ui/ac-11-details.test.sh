@@ -21,6 +21,7 @@ change() {
   step "$T" cancel; screen=$STEP
   leave_users
   run_luser
+  assert_summarised
   assert_fields $form Username "Full name" "Home directory"
   assert_field $form Username alice
   assert_field $form "Full name" "Alice Smith"

@@ -168,7 +168,8 @@ if '--stdout' not in opts:
     broken('dialog called without --stdout: ' + describe())
 
 NEED = {'pick': ('menu', 'radiolist'), 'check': ('checklist',), 'fill': ('form', 'mixedform'),
-        'type': ('inputbox', 'passwordbox'), 'yes': ('yesno',), 'no': ('yesno',)}
+        'type': ('inputbox', 'passwordbox'), 'yes': ('yesno',), 'no': ('yesno',),
+        'escq': ('yesno',)}
 
 n = int(rd(D + '/pos', '0')) + 1
 while True:
@@ -197,7 +198,7 @@ wr(step + '/call', str(calls))
 
 if action == 'cancel':
     sys.exit(1)
-if action == 'esc':
+if action in ('esc', 'escq'):
     sys.exit(255)
 if action == 'no':
     sys.exit(1)
@@ -260,6 +261,8 @@ for a in "$@"; do
 done
 line=$name
 for a in "$@"; do line+=" $(printf '%q' "$a")"; done
+# how many dialogs had been shown when this command ran
+cat /tmp/dlg/calls >> /tmp/dlg/cmd_calls 2>/dev/null && echo >> /tmp/dlg/cmd_calls || echo 0 >> /tmp/dlg/cmd_calls
 echo "$line" >> /tmp/dlg/cmds
 n=$(wc -l < /tmp/dlg/cmds)
 if [ -f /tmp/dlg/fail_at ] && [ "$n" -eq "$(cat /tmp/dlg/fail_at)" ]; then
@@ -280,7 +283,7 @@ done
 STEP=0
 new_run() {
   rm -rf "$DLG/steps" "$DLG/log" "$DLG/problems" "$DLG/broken" "$DLG/calls" "$DLG/pos" \
-         "$DLG/cmds" "$DLG/fail_at" "$DLG/chatty"
+         "$DLG/cmds" "$DLG/cmd_calls" "$DLG/fail_at" "$DLG/chatty"
   mkdir -p "$DLG/steps" "$DLG/log"
   : > "$DLG/cmds"
   STEP=0
@@ -289,7 +292,7 @@ new_run
 
 # step TITLE ACTION [VALUE]   TITLE is exact, re:REGEX, or * (anything but Error)
 # Actions: pick TAG | check "+tag -tag -*" | fill "Label=value"... | type TEXT |
-#          ok | yes | no | cancel | esc
+#          ok | yes | no | cancel | esc | escq (Esc, on a yes/no dialog only)
 step() {
   STEP=$((STEP + 1))
   mkdir -p "$DLG/steps/$STEP"
@@ -449,6 +452,26 @@ assert_cmds() { # assert_cmds LINE...: exactly the account changing commands run
   assert_eq "$(cmds)" "$(printf '%s\n' "$@")" "commands run"
 }
 assert_no_cmds() { assert_eq "$(cmds)" "" "no account command must run"; }
+# Every account command of this run was listed, one per line and quoted as
+# printf %q does, in the summary shown right before it ran.
+assert_summarised() {
+  local i=0 line want call log
+  [ -s "$DLG/cmds" ] || fail "no account command ran"
+  while IFS= read -r line; do
+    i=$((i + 1))
+    call=$(sed -n "${i}p" "$DLG/cmd_calls")
+    log=$DLG/log/$call
+    [ "$call" -gt 0 ] && [ "$(cat "$log/type")" = yesno ] && [ "$(cat "$log/title")" != " Move the files? " ] \
+      || fail "no summary right before the command: $line"
+    case $line in
+      chpasswd|'chpasswd '*|'passwd '[!-]*|'passwd --stdin '*|'usermod -p '*|'usermod '*' -p '*) want='Set the password' ;;
+      *) want=$line ;;
+    esac
+    grep -qxF -e "$want" "$log/lines" || fail "command missing from the summary: $want
+  summary lines:
+$(cat "$log/lines")"
+  done < "$DLG/cmds"
+}
 
 # ---------------------------------------------------------------- accounts
 pw()     { getent passwd "$1" | cut -d: -f"$2"; }   # 3 uid, 4 gid, 5 gecos, 6 home, 7 shell

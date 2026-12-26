@@ -14,6 +14,7 @@ add() {
   opt "re: $1 \\(UID [0-9]+, group $1\\) " cancel
   leave_users
   run_luser
+  assert_summarised
 }
 
 check_new() { # check_new NAME
@@ -47,15 +48,32 @@ assert_text $summary " -d /srv/svc2 -m "
 assert_eq "$(pw svc2 6)" /srv/svc2 "home"
 assert_eq "$(stat -c '%F %U' /srv/svc2)" "directory svc2" "home created"
 
+# shell_filled PATH: the shell filled into the system user form
+shell_filled() {
+  new_run
+  go_users
+  step "$T_USERS" pick "[system]"
+  step "$T_USERS" pick "[new system]"
+  step "$T_ADDSYS" cancel; form=$STEP
+  leave_users
+  run_luser
+  assert_field $form Shell "$1"
+}
+
+# /sbin is a link to /usr/sbin here; make it a directory of its own so that
+# /sbin/nologin can exist without /usr/sbin/nologin.
+CASE="only /sbin/nologin and /bin/false"
+mv /sbin /tmp/sbin-link
+mkdir /sbin
+ln -s /usr/sbin/* /sbin/
+mv /sbin/nologin /tmp/nologin-link
+cp /usr/sbin/nologin /sbin/nologin
+mv /usr/sbin/nologin /tmp/nologin-binary
+[ -x /sbin/nologin ] && [ ! -e /usr/sbin/nologin ] || fail "setup"
+shell_filled /sbin/nologin
+
 CASE="only /bin/false left"
-rm /usr/sbin/nologin   # /sbin is a link to /usr/sbin, so /sbin/nologin goes too
-[ ! -e /sbin/nologin ] || fail "setup: /sbin/nologin still exists"
-new_run
-go_users
-step "$T_USERS" pick "[system]"
-step "$T_USERS" pick "[new system]"
-step "$T_ADDSYS" cancel; form=$STEP
-leave_users
-run_luser
-assert_field $form Shell /bin/false
+mv /sbin/nologin /tmp/nologin-sbin
+[ ! -e /sbin/nologin ] && [ ! -e /usr/sbin/nologin ] || fail "setup"
+shell_filled /bin/false
 pass
