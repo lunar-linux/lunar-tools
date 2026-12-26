@@ -72,7 +72,7 @@ is "ranges: boundaries" "normal system normal normal system" \
 
 ##### password and login state
 
-state() { load_login_state "$1" ; echo "$U_PASSWORD, $U_LOGIN" ; }
+state() { load_login_state "$1" "$2" ; echo "$U_PASSWORD, $U_LOGIN" ; }
 today=$((EPOCHSECONDS / 86400))
 H='$y$j9T$abc$def'
 is "state: hash"            "set, enabled"                              "$(state "a:$H:1:0:9:7:::")"
@@ -82,7 +82,7 @@ is "state: locked"          "locked, password locked, SSH keys work"    "$(state
 is "state: locked, expired" "locked, disabled"                          "$(state "a:!$H:1:0:9:7::1:")"
 is "state: old DES hash"    "set, enabled"                              "$(state "a:ab0123456789.:1:0:9:7:::")"
 is "state: empty"           "empty, enabled"                            "$(state "a::1:0:9:7:::")"
-is "state: no shadow entry" "none, only SSH keys"                       "$(state "")"
+is "state: no shadow entry" "none, only SSH keys"                       "$(state "" x)"
 for field in '!' '!!' '*' '!*' 'x' '!x' '*LK*' ; do
   is "state: $field"        "none, only SSH keys"                       "$(state "a:$field:1:0:9:7:::")"
 done
@@ -96,7 +96,7 @@ is "user: parts" "Alice Smith|12||555|x|alice|/home/alice" \
    "$U_FULLNAME|$U_ROOM|$U_WORKPHONE|$U_HOMEPHONE|$U_OTHER|$U_GROUP|$U_HOME"
 is "user: groups without the primary one" "devs,wheel" "$(join_comma "${U_GROUPS[@]}")"
 load_user nosuchuser
-is "user: unknown" "2" "$?"
+is "user: unknown" "1" "$?"
 is "gecos: empty fields kept"     "A,,,5"  "$(make_gecos A '' '' 5 '')"
 is "gecos: trailing ones dropped" "A"      "$(make_gecos A '' '' '' '')"
 is "gecos: all empty"             ""       "$(make_gecos '' '' '' '' '')"
@@ -192,6 +192,61 @@ usermod -g users bob
 answers 'bobby\n--help\n/home/bob' YES
 load_user bob ; edit_user_details
 is "rename: shared group kept" "users yes" "$(id -gn bobby) $(getent group bob > /dev/null && echo yes)"
+
+##### accounts that are easily mixed up
+
+echo '1001::1900:1900:Digits:/home/1001:/bin/sh' >> /etc/passwd
+echo '1002:x:1900:' >> /etc/group
+load_user 1001
+is "digits: the right account" "1001 1900 Digits" "$U_NAME $U_UID $U_FULLNAME"
+is "no shadow entry: empty password in passwd" "empty, enabled" "$U_PASSWORD, $U_LOGIN"
+answers 1002 YES
+load_user carol ; edit_user_primary_group
+is "digits: primary group by name" "1900" "$(id -g carol)"
+is "full name -n" "-n" "$(make_gecos -n "" "" "" "")"
+
+##### shared homes
+
+useradd -o -u "$(id -u carol)" -d /home/carol -M carol2
+useradd -m -d /home/alice/sub nested
+own() { load_user "$1" ; own_home "$U_HOME" "$U_NAME" "$U_UID" && echo own || echo "no $HOME_USER" ; }
+is "home: own"               "own"        "$(own nested)"
+is "home: shared UID"        "no carol"   "$(own carol2)"
+is "home: another one below" "no nested"  "$(own alicia)"
+is "home: owned by root"     "no "        "$(own daemon)"
+answers NO
+load_user carol2 ; delete_user
+is "delete: shared home not offered" "no yes" "$(shown "Delete home") $(shown "carol uses it too")"
+answers 'carol2\n\n/home/new2' YES
+load_user carol2 ; edit_user_details
+is "move: shared home stays" "yes no /home/new2" "$(exists /home/carol) $(shown " Move the files? ") $(field carol2 6)"
+
+##### reading keys from a user who doesn't cooperate
+
+ssh_keys_user bobby
+mkdir -p /home/bob/.ssh ; chown bobby /home/bob/.ssh
+session() { cut -d' ' -f6 /proc/self/stat ; }
+is "keys: own session" "yes" "$([ "$(ssh_keys_as_user cut -d' ' -f6 /proc/self/stat)" != "$(session)" ] && echo yes)"
+is "keys: clean environment" "" "$(SECRET=1 ssh_keys_as_user env | grep SECRET)"
+truncate -s 3G /home/bob/.ssh/authorized_keys
+ssh_keys_read /tmp/keys.copy
+is "keys: size limit" "1 $SK_FILE is larger than 1 MB." "$? $KEY_ERROR"
+is "keys: not all copied" "yes" "$([ "$(stat -c %s /tmp/keys.copy)" -lt 2000000 ] && echo yes)"
+for (( n=0 ; n<5000 ; n++ )) ; do echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAA k$n" ; done > /home/bob/.ssh/authorized_keys
+SECONDS=0
+is "keys: many lines" "5000 keys" "$(ssh_keys_summary bobby)"
+is "keys: many lines are quick" "yes" "$([ $SECONDS -lt 10 ] && echo yes)"
+( while sleep 0.05 ; do pkill -STOP -u bobby 2> /dev/null || kill -STOP $(grep -l "^Uid:.$(id -u bobby)" /proc/[0-9]*/status 2> /dev/null | cut -d/ -f3) 2> /dev/null ; done ) &
+stopper=$!
+cat > /usr/local/bin/dd <<'C'
+#!/bin/sh
+sleep 60
+C
+chmod 755 /usr/local/bin/dd ; hash -r
+SECONDS=0
+is "keys: stopped by the user" "unavailable" "$(ssh_keys_summary bobby)"
+is "keys: stopped, but not for long" "yes" "$([ $SECONDS -lt 12 ] && echo yes)"
+kill $stopper ; rm /usr/local/bin/dd ; hash -r
 
 is "no temp files left" "" "$(ls /tmp/work)"
 

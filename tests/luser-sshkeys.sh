@@ -129,7 +129,7 @@ LINK="is a symbolic link. Refusing to manage SSH keys through it."
 ssh_keys_user alice
 is "user by name" "alice $(id -u alice) $(id -g alice) /home/alice" "$SK_USER $SK_UID $SK_GID $SK_HOME"
 ssh_keys_user "$(id -u bob)"
-is "user by uid" "bob /home/bob/.ssh/authorized_keys" "$SK_USER $SK_FILE"
+is "a UID is not a name" "1" "$?"
 is "unknown user" "1" "$(ssh_keys_user nobody-here ; echo $?)"
 ssh_keys_user alice
 
@@ -161,7 +161,7 @@ is "list: lines" "one| two |three" "$(IFS='|' ; echo "${KEY_LINES[*]}")"
 rm -rf $DIR                      ; is "count: no .ssh"   "none" "$(ssh_keys_summary alice)"
 reset                            ; is "count: no file"   "none" "$(ssh_keys_summary alice)"
 reset "# c\n\n"                  ; is "count: comments"  "none" "$(ssh_keys_summary alice)"
-reset "$ED1 a\n"                 ; is "count: one"       "1 key" "$(ssh_keys_summary "$(id -u alice)")"
+reset "$ED1 a\n"                 ; is "count: one"       "1 key" "$(ssh_keys_summary alice)"
 reset "$ED1 a\n$RSA1"            ; is "count: two"       "2 keys" "$(ssh_keys_summary alice)"
 reset "$ED1 a\nx\n"              ; is "count: 1+1"       "1 key, 1 invalid" "$(ssh_keys_summary alice)"
 reset "x\nssh-dss AAAA\n"        ; is "count: 0+2"       "0 keys, 2 invalid" "$(ssh_keys_summary alice)"

@@ -30,6 +30,13 @@ dialog_escape() {
 }
 
 
+# Print the passwd or group ($1) entry named $2. getent alone takes a name
+# made of digits for an ID and can return somebody else.
+account_entry() {
+  getent "$1" | awk -F: -v name="$2" '$1 == name { print ; found = 1 ; exit } END { exit !found }'
+}
+
+
 ############################################################
 # SSH keys (~/.ssh/authorized_keys)
 #
@@ -126,7 +133,8 @@ ssh_key_check() {
     KEY_ERROR="Not a valid SSH public key."
     return 1
   fi
-  if command -v ssh-keygen > /dev/null && [ -z "$(ssh_key_fingerprint)" ] ; then
+  if [ -z "$KEY_QUICK" ] && command -v ssh-keygen > /dev/null &&
+     [ -z "$(ssh_key_fingerprint)" ] ; then
     KEY_ERROR="Not a valid SSH public key."
     return 1
   fi
@@ -153,12 +161,12 @@ ssh_key_label() {
 }
 
 
-# Look up user $1 (name or UID) in SK_USER, SK_UID, SK_GID, SK_HOME and
+# Look up user $1 in SK_USER, SK_UID, SK_GID, SK_HOME and
 # derive the paths SK_DIR and SK_FILE
 ssh_keys_user() {
   local entry
 
-  entry=$(getent passwd "$1") || return 1
+  entry=$(account_entry passwd "$1") || return 1
   SK_USER=$(echo "$entry" | cut -d: -f1)
   SK_UID=$(echo "$entry" | cut -d: -f3)
   SK_GID=$(echo "$entry" | cut -d: -f4)
@@ -200,16 +208,40 @@ ssh_keys_path_check() {
 }
 
 
+# Run a command as the user, who can stop it or take it over with a
+# debugger. A session of its own keeps it away from root's terminal, a clean
+# environment from root's variables, and the time limit keeps luser going.
+ssh_keys_as_user() {
+  timeout -k 1 5 setsid -w env -i PATH="$PATH" LC_ALL=C \
+    chroot --userspec="$SK_USER" / "$@"
+}
+
+
 # Copy authorized_keys to the file $1, which becomes empty if there is none
 ssh_keys_read() {
+  local ret limit=$((1024 * 1024))
+
   : > "$1" || return 1
   [ -e "$SK_FILE" ] || return 0
   # Read as the user if possible, then a path swapped after our check only
   # leads to files they can read anyway. Root is needed for a file with the
   # wrong owner. nofollow and nonblock refuse symlinks and do not hang on FIFOs.
-  chroot --userspec="$SK_USER" / \
-    dd if="$SK_FILE" iflag=nofollow,nonblock status=none > "$1" 2> /dev/null && return 0
-  dd if="$SK_FILE" iflag=nofollow,nonblock status=none > "$1" 2> /dev/null && return 0
+  # Read one block more than the limit, to notice a larger file.
+  ssh_keys_as_user dd if="$SK_FILE" iflag=nofollow,nonblock,fullblock \
+    bs=64K count=17 status=none < /dev/null > "$1" 2> /dev/null
+  ret=$?
+  # 124 and 137 mean the time was up. The user may be blocking us on purpose,
+  # so don't try again as root.
+  if [ $ret != 0 ] && [ $ret != 124 ] && [ $ret != 137 ] ; then
+    dd if="$SK_FILE" iflag=nofollow,nonblock,fullblock \
+      bs=64K count=17 status=none > "$1" 2> /dev/null
+    ret=$?
+  fi
+  if [ $ret == 0 ] ; then
+    [ "$(stat -c %s "$1")" -le $limit ] && return 0
+    KEY_ERROR="$SK_FILE is larger than 1 MB."
+    return 1
+  fi
   KEY_ERROR="Could not read $SK_FILE."
   return 1
 }
@@ -235,7 +267,7 @@ ssh_keys_list() {
 
 # Print the number of keys of user $1 for the property menu
 ssh_keys_summary() {
-  local tmp line valid=0 invalid=0 text
+  local tmp line valid=0 invalid=0 text KEY_QUICK=""
 
   if ! ssh_keys_user "$1" || ! ssh_keys_path_check || ! temp_create tmp "sshkeys" ; then
     echo "unavailable"
@@ -249,6 +281,8 @@ ssh_keys_summary() {
   ssh_keys_list "$tmp"
   temp_destroy "$tmp"
 
+  # ssh-keygen runs once per key, which takes too long for a huge file
+  [ ${#KEY_LINES[@]} -gt 100 ] && KEY_QUICK="yes"
   for line in "${KEY_LINES[@]}" ; do
     if ssh_key_check "$line" ; then
       valid=$((valid + 1))
@@ -319,7 +353,7 @@ ssh_keys_save() {
       fi
       chown -- "$SK_UID:$SK_GID" . || exit 1
     fi
-    chroot --userspec="$SK_USER" / /bin/sh -c '
+    ssh_keys_as_user /bin/sh -c '
       umask 077
       # Five digits, or chmod keeps a setgid bit
       chmod 00700 -- "$1/.ssh" && cd -- "$1/.ssh" || exit 1
@@ -598,10 +632,12 @@ edit_ssh_keys() {
     fi
 
     items=("[new]" "Add a new key")
+    [ ${#KEY_LINES[@]} -gt 100 ] && KEY_QUICK="yes"
     for (( n=0 ; n<${#KEY_LINES[@]} ; n++ )) ; do
       dialog_escape "$(ssh_key_label "${KEY_LINES[n]}")"
       items+=("$((n + 1))" "${ESCAPED[@]}")
     done
+    KEY_QUICK=""
     choice=$($DIALOG --title " SSH keys for $SK_USER " \
                      --ok-label      "Select"          \
                      --cancel-label  "Exit"            \
@@ -641,7 +677,7 @@ edit_ssh_keys() {
 # Print the arguments joined by commas
 join_comma() {
   local IFS=,
-  echo "$*"
+  printf '%s\n' "$*"
 }
 
 
@@ -712,13 +748,13 @@ password_state() {
 
 # Set U_PASSWORD and U_LOGIN from a line of /etc/shadow. Only an expired
 # account is really disabled: sshd accepts keys when just the password
-# is locked.
+# is locked. Without a shadow entry the password field of passwd, $2, counts.
 load_login_state() {
   local hash expire rest
 
   IFS=: read -r rest hash rest rest rest rest rest expire rest <<< "$1"
+  [ -n "$1" ] || hash="$2"
   U_PASSWORD=$(password_state "$hash")
-  [ -n "$1" ] || U_PASSWORD="none"
 
   if [[ "$expire" =~ ^[0-9]+$ ]] && [ "$expire" -le $((EPOCHSECONDS / 86400)) ] ; then
     U_LOGIN="disabled"
@@ -734,16 +770,16 @@ load_login_state() {
 
 # Read everything about user $1 into the U_ variables
 load_user() {
-  local entry rest
+  local entry password
 
-  entry=$(getent passwd "$1") || return
-  IFS=: read -r U_NAME rest U_UID U_GID U_GECOS U_HOME U_SHELL <<< "$entry"
+  entry=$(account_entry passwd "$1") || return
+  IFS=: read -r U_NAME password U_UID U_GID U_GECOS U_HOME U_SHELL <<< "$entry"
   IFS=, read -r U_FULLNAME U_ROOM U_WORKPHONE U_HOMEPHONE U_OTHER <<< "$U_GECOS"
   U_GROUP=$(getent group "$U_GID" | cut -d: -f1)
   U_GROUP=${U_GROUP:-$U_GID}
   mapfile -t U_GROUPS < <(getent group | awk -F: -v user="$U_NAME" -v gid="$U_GID" '
     $3 != gid && index("," $4 ",", "," user ",") { print $1 }' | LC_ALL=C sort -u)
-  load_login_state "$(getent shadow "$U_NAME")"
+  load_login_state "$(account_entry shadow "$U_NAME")" "$password"
 }
 
 
@@ -751,7 +787,7 @@ load_user() {
 load_group() {
   local entry rest members member
 
-  entry=$(getent group "$1") || return
+  entry=$(account_entry group "$1") || return
   IFS=: read -r G_NAME rest G_GID members <<< "$entry"
   G_MEMBERS=()
   while read -r member ; do
@@ -772,7 +808,25 @@ make_gecos() {
   while [ "${gecos: -1}" == "," ] ; do
     gecos="${gecos%,}"
   done
-  echo "$gecos"
+  printf '%s\n' "$gecos"
+}
+
+
+# Succeed if directory $1 is the home of user $2 (UID $3) alone: they own it
+# and no other account has its home there or below it. Otherwise HOME_USER is
+# set to the other account, if there is one.
+own_home() {
+  local home name rest other
+
+  HOME_USER=""
+  [ -d "$1" ] && [ "$(stat -L -c %u -- "$1")" == "$3" ] || return
+  home=$(realpath -m -- "$1")
+  while IFS=: read -r name rest rest rest rest other rest ; do
+    if [ "$name" != "$2" ] && [[ "$(realpath -m -- "$other")/" == "${home%/}/"* ]] ; then
+      HOME_USER="$name"
+      return 1
+    fi
+  done < <(getent passwd)
 }
 
 
@@ -1003,9 +1057,10 @@ task_run() {
 }
 
 
-# Print a warning if $1 is the user who started luser through sudo
+# Print a warning if $1 is the user who logged in and then started luser
+# through sudo or su
 self_warning() {
-  if [ -n "$SUDO_USER" ] && [ "$SUDO_USER" == "$1" ] ; then
+  if [ "${SUDO_USER:-$(logname 2> /dev/null)}" == "$1" ] ; then
     echo "You are logged in as $1."
   fi
 }
@@ -1025,7 +1080,7 @@ pad() {
 # Set USER_ROWS to the names and descriptions of the users to list, with
 # the system accounts when $1 is "yes"
 list_users() {
-  local name rest uid gid gecos fullname member members keys text line
+  local name password rest uid gid gecos fullname member members keys text line
   local -A gids=() groups=() shadow=()
 
   while IFS=: read -r name rest uid gid rest ; do
@@ -1043,11 +1098,11 @@ list_users() {
   done < <(getent shadow)
 
   USER_ROWS=()
-  while IFS=: read -r name rest uid gid gecos rest ; do
+  while IFS=: read -r name password uid gid gecos rest ; do
     if [ "$1" != "yes" ] && is_system_user "$uid" ; then
       continue
     fi
-    load_login_state "${shadow[$name]}"
+    load_login_state "${shadow[$name]}" "$password"
     keys=""
     if [ "$U_LOGIN" == "disabled" ] ; then
       keys="disabled"
@@ -1291,7 +1346,7 @@ edit_user_details() {
         continue
       fi
       args+=(-d "$home")
-      if [ -d "$U_HOME" ] && [ ! -e "$home" ] ; then
+      if [ ! -e "$home" ] && own_home "$U_HOME" "$U_NAME" "$U_UID" ; then
         $DIALOG --title " Move the files? " --cr-wrap --no-nl-expand \
                 --yesno "Move the files from $U_HOME to $home?" 0 0
         ret=$?
@@ -1405,7 +1460,7 @@ edit_user_groups() {
 
 
 edit_user_primary_group() {
-  local name item="$U_GROUP" rows=()
+  local name gid item="$U_GROUP" rows=()
 
   while read -r name ; do
     rows+=("$name" "")
@@ -1414,7 +1469,9 @@ edit_user_primary_group() {
     item="$CHOICE"
     [ "$item" == "$U_GROUP" ] && return
     task_new
-    task_add usermod -g "$item" "$U_NAME"
+    # usermod takes digits for a GID
+    [[ "$item" =~ ^[0-9]+$ ]] && gid=$(account_entry group "$item" | cut -d: -f3) || gid="$item"
+    task_add usermod -g "$gid" "$U_NAME"
     if task_confirm " Change $U_NAME? " "Change" ; then
       task_run
       return
@@ -1446,7 +1503,7 @@ disable_login() {
   task_new
   task_add usermod -L -e 1 "$U_NAME"
   task_confirm " Disable login for $U_NAME? " "Disable" \
-               "This also blocks SSH keys.${warning:+$'\n'$warning}" "${options[@]}" || return
+               "This also blocks SSH keys."$'\n'"Programs that are already running are not stopped.${warning:+$'\n'$warning}" "${options[@]}" || return
   task_run
   return 0
 }
@@ -1507,15 +1564,18 @@ edit_user_info() {
 
 delete_user() {
   local item="Keep home" rows=("Keep home" "Keep $U_HOME")
+  local text="Other files owned by $U_NAME are kept."
 
   if [ "$U_UID" == 0 ] ; then
     show_error "$U_NAME can't be deleted."
     return
   fi
-  if [ -d "$U_HOME" ] && [ "$(stat -L -c %u "$U_HOME")" == "$U_UID" ] ; then
+  if own_home "$U_HOME" "$U_NAME" "$U_UID" ; then
     rows+=("Delete home" "Delete $U_HOME and the mailbox")
+  elif [ -n "$HOME_USER" ] ; then
+    text="$text\n$U_HOME can't be deleted, $HOME_USER uses it too."
   fi
-  while menu " Delete $U_NAME " "Other files owned by $U_NAME are kept." "$item" "${rows[@]}" ; do
+  while menu " Delete $U_NAME " "$text" "$item" "${rows[@]}" ; do
     item="$CHOICE"
     task_new
     if [ "$item" == "Delete home" ] ; then
