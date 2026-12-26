@@ -211,8 +211,11 @@ ssh_keys_path_check() {
 # Run a command as the user, who can stop it or take it over with a
 # debugger. A session of its own keeps it away from root's terminal, a clean
 # environment from root's variables, and the time limit keeps luser going.
+# timeout has to be inside the session: it stops its process group, which
+# setsid would otherwise separate from it. Send the output to a file: a pipe
+# would keep luser waiting for whatever still holds it open.
 ssh_keys_as_user() {
-  timeout -k 1 5 setsid -w env -i PATH="$PATH" LC_ALL=C \
+  setsid -w timeout -k 1 5 env -i PATH="$PATH" LC_ALL=C \
     chroot --userspec="$SK_USER" / "$@"
 }
 
@@ -341,9 +344,13 @@ ssh_keys_home_warning() {
 # owner is simply replaced. chroot is used to switch user because runuser
 # only exists when util-linux is built with PAM.
 ssh_keys_save() {
-  local error
+  local error output ret
 
   ssh_keys_path_check || return 1
+  if ! temp_create output "sshkeys" ; then
+    KEY_ERROR="Could not create a temporary file."
+    return 1
+  fi
   error=$(
     exec 2>&1
     export LC_ALL=C
@@ -362,14 +369,23 @@ ssh_keys_save() {
     fi
     ssh_keys_as_user /bin/sh -c '
       umask 077
+      tmp=""
+      trap "rm -f \"\$tmp\" ; exit 1" TERM
       # Five digits, or chmod keeps a setgid bit
       chmod 00700 -- "$1/.ssh" && cd -- "$1/.ssh" || exit 1
       tmp=$(mktemp .authorized_keys.XXXXXX) || exit 1
       cat > "$tmp" && chmod 0600 "$tmp" && mv -fT "$tmp" authorized_keys && exit 0
       rm -f "$tmp"
       exit 1
-    ' sh "$SK_HOME" < "$1"
-  ) && return 0
+    ' sh "$SK_HOME" < "$1" > "$output" 2>&1
+    ret=$?
+    head -c 1000 "$output"
+    [ $ret == 124 ] || [ $ret == 137 ] && echo "It took too long."
+    exit $ret
+  )
+  ret=$?
+  temp_destroy "$output"
+  [ $ret == 0 ] && return 0
   KEY_ERROR="Could not save the SSH keys for $SK_USER:"$'\n'"$error"
   return 1
 }
