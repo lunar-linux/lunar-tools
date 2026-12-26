@@ -30,6 +30,134 @@ exec_command() {
 }
 
 
+msgbox() {
+  $DIALOG --title "${2:- Message }" --msgbox "$1" 10 70
+}
+
+
+############################################################
+# SSH keys (~/.ssh/authorized_keys)
+#
+# The functions up to edit_ssh_keys never open a dialog. They
+# report problems by setting KEY_ERROR and returning non-zero.
+############################################################
+
+# Print what the base64 data of a key of type $1 starts with: the
+# encoded type name. Fails for types that are not accepted.
+ssh_key_prefix() {
+  case "$1" in
+    ssh-ed25519)
+      echo "AAAAC3NzaC1lZDI1NTE5" ;;
+    ssh-rsa)
+      echo "AAAAB3NzaC1yc2" ;;
+    ecdsa-sha2-nistp256)
+      echo "AAAAE2VjZHNhLXNoYTItbmlzdHAyNT" ;;
+    ecdsa-sha2-nistp384)
+      echo "AAAAE2VjZHNhLXNoYTItbmlzdHAzOD" ;;
+    ecdsa-sha2-nistp521)
+      echo "AAAAE2VjZHNhLXNoYTItbmlzdHA1Mj" ;;
+    sk-ssh-ed25519@openssh.com)
+      echo "AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29t" ;;
+    sk-ecdsa-sha2-nistp256@openssh.com)
+      echo "AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb2" ;;
+    *)
+      return 1 ;;
+  esac
+}
+
+
+# Set KEY_TRIMMED to $1 without leading and trailing whitespace
+ssh_key_trim() {
+  KEY_TRIMMED="${1#"${1%%[![:space:]]*}"}"
+  KEY_TRIMMED="${KEY_TRIMMED%"${KEY_TRIMMED##*[![:space:]]}"}"
+}
+
+
+# Split a line into KEY_OPTIONS, KEY_TYPE, KEY_BLOB and KEY_COMMENT
+ssh_key_parse() {
+  # Match bytes, a comment is not necessarily valid in our locale
+  local LC_ALL=C
+  local rest options_re key_re
+  # Options end at the first space outside double quotes. As in sshd,
+  # a backslash directly before a double quote escapes that quote.
+  options_re='^(([^[:space:]"\]|\\+[^[:space:]\]|"([^"\]|\\+[^\])*")+\\*)[[:space:]]+(.*)$'
+  key_re='^([^[:space:]]+)([[:space:]]+([^[:space:]]+)([[:space:]]+(.*))?)?$'
+
+  KEY_OPTIONS=""
+  KEY_TYPE=""
+  KEY_BLOB=""
+  KEY_COMMENT=""
+
+  ssh_key_trim "$1"
+  rest="$KEY_TRIMMED"
+  if ! [[ "$rest" =~ ^(ssh|ecdsa|sk)- ]] ; then
+    [[ "$rest" =~ $options_re ]] || return 1
+    KEY_OPTIONS="${BASH_REMATCH[1]}"
+    rest="${BASH_REMATCH[4]}"
+  fi
+  [[ "$rest" =~ $key_re ]] || return 1
+  KEY_TYPE="${BASH_REMATCH[1]}"
+  KEY_BLOB="${BASH_REMATCH[3]}"
+  KEY_COMMENT="${BASH_REMATCH[5]}"
+  [ -n "$KEY_BLOB" ]
+}
+
+
+# Check that a line is a usable public key, and parse it
+ssh_key_check() {
+  local prefix
+
+  KEY_ERROR=""
+  ssh_key_trim "$1"
+  if [ -z "$KEY_TRIMMED" ] ; then
+    KEY_ERROR="No key entered."
+    return 1
+  fi
+  if [[ "$1" == *"PRIVATE KEY-----"* ]] ; then
+    KEY_ERROR="This is a private key. Paste the public key (.pub) instead."
+    return 1
+  fi
+
+  ssh_key_parse "$1"
+  if ! prefix=$(ssh_key_prefix "$KEY_TYPE") ; then
+    if [[ "$KEY_TYPE" =~ ^(ssh|ecdsa|sk)- ]] ; then
+      KEY_ERROR="Unsupported key type: $KEY_TYPE"
+    else
+      KEY_ERROR="Not a valid SSH public key."
+    fi
+    return 1
+  fi
+  if ! [[ "$KEY_BLOB" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || [[ "$KEY_BLOB" != "$prefix"* ]] ; then
+    KEY_ERROR="Not a valid SSH public key."
+    return 1
+  fi
+  if command -v ssh-keygen > /dev/null && [ -z "$(ssh_key_fingerprint)" ] ; then
+    KEY_ERROR="Not a valid SSH public key."
+    return 1
+  fi
+}
+
+
+# Print the fingerprint of the parsed key, nothing without ssh-keygen
+ssh_key_fingerprint() {
+  command -v ssh-keygen > /dev/null || return 0
+  printf '%s %s\n' "$KEY_TYPE" "$KEY_BLOB" | ssh-keygen -l -f - 2> /dev/null | cut -d' ' -f2
+}
+
+
+# Print the text describing a line in the key list
+ssh_key_label() {
+  local label
+
+  if ssh_key_check "$1" ; then
+    label="$KEY_TYPE  ${KEY_COMMENT:-(no comment)}${KEY_OPTIONS:+  [options]}"
+  else
+    label="[invalid] ${KEY_TRIMMED:0:40}"
+  fi
+  printf '%s\n' "${label//[[:cntrl:]]/ }"
+}
+
+
 list_user_data() {
   NAME=$(echo $1)
   USTRING=$(getent passwd $1)
@@ -799,5 +927,6 @@ DIALOG="dialog
 Lunar User Management Utility
 --stdout"
 
-main_menu
-
+if [ "${BASH_SOURCE[0]}" == "$0" ] ; then
+  main_menu
+fi
