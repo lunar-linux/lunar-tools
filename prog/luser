@@ -304,6 +304,13 @@ ssh_keys_summary() {
 }
 
 
+# Succeed if home directory $1 has an authorized_keys2 with content. sshd
+# reads that file too by default, luser only reports it.
+ssh_keys_other_file() {
+  [ -f "$1/.ssh/authorized_keys2" ] && [ -s "$1/.ssh/authorized_keys2" ]
+}
+
+
 # Print why sshd (StrictModes) would ignore the keys because of the home
 # directory, nothing if it is fine
 ssh_keys_home_warning() {
@@ -620,6 +627,10 @@ edit_ssh_keys() {
   local tmp ret choice action n line number items
 
   ssh_keys_user "$1" || return
+  if ssh_keys_other_file "$SK_HOME" ; then
+    msgbox "$SK_DIR/authorized_keys2 is not empty. sshd may accept keys from it, but luser does not show or change them." \
+           " SSH key warning "
+  fi
   while true ; do
     temp_create tmp "sshkeys" || return
     ssh_keys_path_check && ssh_keys_read "$tmp"
@@ -1080,7 +1091,7 @@ pad() {
 # Set USER_ROWS to the names and descriptions of the users to list, with
 # the system accounts when $1 is "yes"
 list_users() {
-  local name password rest uid gid gecos fullname member members keys text line
+  local name password rest uid gid gecos home fullname member members keys text line
   local -A gids=() groups=() shadow=()
 
   while IFS=: read -r name rest uid gid rest ; do
@@ -1098,7 +1109,7 @@ list_users() {
   done < <(getent shadow)
 
   USER_ROWS=()
-  while IFS=: read -r name password uid gid gecos rest ; do
+  while IFS=: read -r name password uid gid gecos home rest ; do
     if [ "$1" != "yes" ] && is_system_user "$uid" ; then
       continue
     fi
@@ -1109,9 +1120,15 @@ list_users() {
     else
       text=$(ssh_keys_summary "$name")
       case "$text" in
-        "1 key"*)            keys="1 SSH key" ;;
-        [1-9]*" keys"*)      keys="${text%% *} SSH keys" ;;
+        "none")      ;;
+        "unavailable")
+          # Without a home directory there can't be any keys
+          [ -d "$home" ] && keys="keys unreadable" ;;
+        *)           keys="${text/ key/ SSH key}" ;;
       esac
+    fi
+    if ssh_keys_other_file "$home" ; then
+      keys="${keys:+$keys, }authorized_keys2"
     fi
     fullname="${gecos%%,*}"
     pad "$fullname" 18
@@ -1261,18 +1278,20 @@ add_system_user() {
 
 # The screen of one user
 edit_user() {
-  local name="$1" item="Details" groups
+  local name="$1" item="Details" groups keys
 
   while load_user "$name" ; do
     groups=$(join_comma "${U_GROUPS[@]}")
     groups="${groups//,/, }"
+    keys=$(ssh_keys_summary "$U_NAME")
+    ssh_keys_other_file "$U_HOME" && keys="$keys, authorized_keys2"
     menu " $U_NAME (UID $U_UID, group $U_GROUP) " "" "$item"  \
          "Details"       "${U_FULLNAME:+$U_FULLNAME, }$U_HOME" \
          "Password"      "$U_PASSWORD"                        \
          "Shell"         "$U_SHELL"                           \
          "Groups"        "${groups:-none}" \
          "Primary group" "$U_GROUP"                           \
-         "SSH keys"      "$(ssh_keys_summary "$U_NAME")"      \
+         "SSH keys"      "$keys"                              \
          "Login"         "$U_LOGIN"                           \
          "Other info"    "room and phone numbers"             \
          "Delete"        "" || return
@@ -1482,6 +1501,8 @@ edit_user_primary_group() {
 
 # Both fail if the summary is declined
 enable_login() {
+  local note=""
+
   task_new
   if [ "$U_PASSWORD" == "none" ] || [ "$U_PASSWORD" == "empty" ] ; then
     # There is no password to unlock
@@ -1489,7 +1510,10 @@ enable_login() {
   else
     task_add usermod -U -e "" "$U_NAME"
   fi
-  task_confirm " Enable login for $U_NAME? " "Enable" || return
+  if [ "$U_PASSWORD" == "locked" ] ; then
+    note="The old password will work again, even if it was locked before."
+  fi
+  task_confirm " Enable login for $U_NAME? " "Enable" "$note" || return
   task_run
   return 0
 }
