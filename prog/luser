@@ -524,10 +524,14 @@ edit_ssh_key_line() {
   KEY_USE_FORM=""
   while ssh_key_input "$title" "$text" ; do
     text="$KEY_INPUT"
-    if [ $# -eq 0 ] ; then
-      ssh_keys_change add "$text"
-    elif [ "$text" == "$original" ] ; then
+    if [ $# -gt 0 ] && [ "$text" == "$original" ] ; then
       return
+    elif [ ${#text} -ge 16384 ] ; then
+      # The field is full, dialog drops what does not fit without telling us
+      msgbox "This line is too long (16383 characters at most)." " SSH key error "
+      continue
+    elif [ $# -eq 0 ] ; then
+      ssh_keys_change add "$text"
     else
       ssh_keys_change replace "$text" "$1" "$2"
     fi
