@@ -1937,6 +1937,10 @@ fi
 
 export IFS="$TAB_ENTER_IFS"
 
+# Dialog waits this many milliseconds after Esc, since other keys start with
+# the same code. Its default of a second looks as if Esc does not work.
+export ESCDELAY="${ESCDELAY:-100}"
+
 DIALOG="dialog
 --backtitle
 Lunar User Management Utility

@@ -18,11 +18,12 @@ C
 cat > /tmp/work/keys.py <<'P'
 import os, pty, select, sys, threading, time
 
-NAMES = {'Tab': '\t', 'STab': '\x1b[Z', 'Enter': '\r',
+NAMES = {'Tab': '\t', 'STab': '\x1b[Z', 'Enter': '\r', 'Esc': '\x1b',
          'Down': '\x1bOB', 'Up': '\x1bOA'}
 LINUX = {'STab': '\x1b\t', 'Down': '\x1b[B', 'Up': '\x1b[A'}
 BLUE = b'44m'   # the background of the screen, unless colors are off
 failed = []
+took = {}       # seconds from the last key to the result
 
 def write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -58,6 +59,7 @@ def press(n, keys, term, env):
                 return
     drain(b'Back')
     for key in keys.split():
+        pressed = time.time()
         name = LINUX.get(key) if term == 'linux' else None
         try:
             os.write(fd, (name or NAMES.get(key, key)).encode())
@@ -67,6 +69,7 @@ def press(n, keys, term, env):
     end = time.time() + 5
     while time.time() < end and not (os.path.exists(out) and os.path.getsize(out)):
         time.sleep(0.05)
+    took[n] = time.time() - pressed
     result = open(out).read().strip() if os.path.exists(out) else 'still open'
     os.close(fd)
     os.waitpid(pid, 0)
@@ -111,10 +114,18 @@ run([threading.Thread(target=case, args=(n, name, keys, want), kwargs=dict(color
 write('/etc/dialogrc', OFF)
 case(30, '/etc/dialogrc is kept', 'a Tab b Enter', '0 a|b|', colors=False)
 
-total = len(CASES) + len(RC_CASES) + 1
+os.unlink('/etc/dialogrc')
+case(40, 'Esc is Back', 'a Tab b Esc', '255 ||')
+if took[40] > 0.7:
+    failed.append('Esc is Back: took %.2f seconds' % took[40])
+case(41, 'ESCDELAY is kept', 'a Esc', '255 ||', ESCDELAY='1500')
+if took[41] < 1.2:
+    failed.append('ESCDELAY is kept: took %.2f seconds' % took[41])
+
+total = len(CASES) + len(RC_CASES) + 3
 for f in failed:
     print('FAIL: ' + f)
-print('%d of %d passed' % (total - len({f.split('\n')[0].split(': colors')[0] for f in failed}), total))
+print('%d of %d passed' % (total - len({f.split('\n')[0].split(': colors')[0].split(': took')[0] for f in failed}), total))
 sys.exit(1 if failed else 0)
 P
 exec python3 /tmp/work/keys.py
