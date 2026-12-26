@@ -440,6 +440,161 @@ ssh_keys_do_change() {
 }
 
 
+# Ask for a key line with title $1, starting with the text $2. Sets KEY_INPUT,
+# and KEY_EXTRA if more text was pasted after the first line.
+ssh_key_input() {
+  local ret chunk extra=""
+
+  # The -- keeps a line that starts with -- from being taken as an option
+  KEY_INPUT=$($DIALOG --title "$1" --max-input 16384 \
+                      --inputbox "Paste one public key line." 10 76 -- "$2")
+  ret=$?
+  if [ $ret -gt 128 ] && [ $ret -ne 255 ] ; then
+    # dialog 1.3 crashes when about 2700 or more characters are entered in an
+    # inputbox. A form can handle them, continue there with what we got.
+    [ -t 0 ] && stty sane
+    KEY_INPUT=$($DIALOG --title "$1" --max-input 16384 \
+                        --form "Paste one public key line." 10 76 1 \
+                        "" 1 1 "${KEY_INPUT:-$2}" 1 1 70 16384)
+    ret=$?
+  fi
+
+  # Only the first line of a multi-line paste is used. Discard the rest, or it
+  # would be taken as key presses by the next dialog.
+  if [ -t 0 ] ; then
+    while read -r -s -t 0.1 -n 1000 chunk ; do
+      extra="$extra$chunk"
+    done
+    extra="$extra$chunk"
+  fi
+  KEY_EXTRA=""
+  if [[ "$extra" == *[![:space:]]* ]] ; then
+    KEY_EXTRA="yes"
+  fi
+  return $ret
+}
+
+
+# Add a key, or edit line number $1 with the text $2, shown as key $3
+edit_ssh_key_line() {
+  local title original text
+
+  if [ $# -eq 0 ] ; then
+    title=" Add an SSH key for $SK_USER "
+    original=""
+  else
+    title=" Edit SSH key $3 for $SK_USER "
+    original="${2%$'\r'}"
+  fi
+
+  text="$original"
+  while ssh_key_input "$title" "$text" ; do
+    text="$KEY_INPUT"
+    if [ $# -eq 0 ] ; then
+      ssh_keys_change add "$text"
+    elif [ "$text" == "$original" ] ; then
+      return
+    else
+      ssh_keys_change replace "$text" "$1" "$2"
+    fi
+    case $? in
+      0)
+        if [ $# -eq 0 ] && [ -n "$KEY_EXTRA" ] ; then
+          msgbox "Only the first line was added. Add each further key separately." \
+                 " SSH key warning "
+        fi
+        show_ssh_home_warning
+        return ;;
+      1)
+        msgbox "$KEY_ERROR" " SSH key error " ;;
+      *)
+        msgbox "$KEY_ERROR" " SSH key error "
+        return ;;
+    esac
+  done
+}
+
+
+show_ssh_home_warning() {
+  local warning
+
+  warning=$(ssh_keys_home_warning)
+  if [ -n "$warning" ] ; then
+    msgbox "$warning" " SSH key warning "
+  fi
+}
+
+
+# Delete line number $1 with the text $2 after confirmation
+delete_ssh_key() {
+  local text fingerprint
+
+  if ssh_key_check "$2" ; then
+    text="Delete this key for $SK_USER?\n\nType: $KEY_TYPE\nComment: ${KEY_COMMENT:-(no comment)}"
+    fingerprint=$(ssh_key_fingerprint)
+    if [ -n "$fingerprint" ] ; then
+      text="$text\nFingerprint: $fingerprint"
+    fi
+  else
+    text="Delete this line for $SK_USER?\n\n$(ssh_key_label "$2")"
+  fi
+
+  $DIALOG --title " Delete SSH key " --defaultno --yesno "$text" 12 76 || return
+  if ssh_keys_change delete "" "$1" "$2" ; then
+    show_ssh_home_warning
+  else
+    msgbox "$KEY_ERROR" " SSH key error "
+  fi
+}
+
+
+edit_ssh_keys() {
+  local tmp ret choice action n line number items
+
+  ssh_keys_user "$1" || return
+  while true ; do
+    temp_create tmp "sshkeys" || return
+    ssh_keys_path_check && ssh_keys_read "$tmp"
+    ret=$?
+    ssh_keys_list "$tmp"
+    temp_destroy "$tmp"
+    if [ $ret != 0 ] ; then
+      msgbox "$KEY_ERROR" " SSH key error "
+      return
+    fi
+
+    items=("[new]" "Add a new key")
+    for (( n=0 ; n<${#KEY_LINES[@]} ; n++ )) ; do
+      items+=("$((n + 1))" "$(ssh_key_label "${KEY_LINES[n]}")")
+    done
+    choice=$($DIALOG --title " SSH keys for $SK_USER " \
+                     --ok-label      "Select"          \
+                     --cancel-label  "Exit"            \
+                     --menu "" 0 76 0                  \
+                     "${items[@]}") || return
+
+    if [ "$choice" == "[new]" ] ; then
+      edit_ssh_key_line
+      continue
+    fi
+
+    # Remember the line, KEY_LINES changes when the file is read again
+    line="${KEY_LINES[choice - 1]}"
+    number="${KEY_LINENO[choice - 1]}"
+    action=$($DIALOG --title " SSH key $choice for $SK_USER " \
+                     --menu "$(ssh_key_label "$line")" 0 76 0 \
+                     "Edit"   "Change this key"               \
+                     "Delete" "Remove this key") || continue
+    case "$action" in
+      Edit)
+        edit_ssh_key_line "$number" "$line" "$choice" ;;
+      Delete)
+        delete_ssh_key "$number" "$line" ;;
+    esac
+  done
+}
+
+
 list_user_data() {
   NAME=$(echo $1)
   USTRING=$(getent passwd $1)
@@ -475,6 +630,7 @@ list_user_data() {
   echo -e "PASSWORD\t $PSW \tEdit a users password or blank and lock it"
   echo -e "HOME\t $HME \tHome directory of the user"
   echo -e "SHELL\t $SHL \tThe given shell of the user"
+  echo -e "SSHKEYS\t $(ssh_keys_summary "$1") \tSSH public keys allowed to log in as this user"
   echo -e "LOCK\t $LCK \ttoggle locking status, locked means no login access"
   echo -e "FULLNAME\t $DSC1 \tFull users name"
   echo -e "ROOM\t $DSC2 \tUsers room number"
@@ -687,6 +843,9 @@ edit_user_data() {
     if [ $? == 0 ] ; then
       exec_command "chsh -s $NEWSHELL $UNM"
     fi
+    ;;
+  SSHKEYS)
+    edit_ssh_keys "$UNM"
     ;;
   LOCK)
     if [ "$LCK" == "locked" ] ; then
