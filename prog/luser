@@ -643,7 +643,7 @@ list_user_data() {
   SHADOWSTR=$(getent shadow $UNM | cut -d: -f2)
   if [ -z "$SHADOWSTR" ] ; then
     PSW=""
-  elif [ "$SHADOWSTR" == "x" -o "$SHADOWSTR" == "!" ] ; then
+  elif [ "$SHADOWSTR" == "x" ] || [ "$SHADOWSTR" == "!" ] ; then
     PSW=$SHADOWSTR
   else
     PSW="****************"
@@ -783,7 +783,7 @@ edit_user_data() {
   USD=$(echo $USTRING | cut -d: -f3)
   GRD=$(echo $USTRING | cut -d: -f4)
   GPS=$(id -Gn $UNM | sed "s: :,:g")
-  if [ "$SHADOWSTR" == "x" -o "$SHADOWSTR" == "!" ] ; then
+  if [ "$SHADOWSTR" == "x" ] || [ "$SHADOWSTR" == "!" ] ; then
     PSW=$SHADOWSTR
   else
     PSW="****************"
