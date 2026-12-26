@@ -75,6 +75,39 @@ for bad in "${BAD[@]}"; do
   assert_eq "$(snapshot)" "$before" "nothing changes"
 done
 
+# the system user form
+system_form() {
+  restore_state; new_run
+  before=$(snapshot)
+  go_users
+  step "$T_USERS" pick "[system]"
+  step "$T_USERS" pick "[new system]"
+}
+
+CASE="add a system user with /opt/mysh"
+system_form
+fill "$T_ADDSYS" Username=svc1 Shell=/opt/mysh
+opt " Groups for svc1 " ok
+step "*" yes
+opt "re: svc1 \\(UID [0-9]+, group svc1\\) " cancel
+leave_users
+run_luser
+assert_summarised
+assert_eq "$(pw svc1 7)" /opt/mysh "shell of svc1"
+
+for bad in "${BAD[@]}"; do
+  CASE="add a system user with $bad"
+  system_form
+  fill "$T_ADDSYS" Username=svc1 "Shell=$bad"
+  step "$T_ERR" ok; err=$STEP
+  step "$T_ADDSYS" cancel
+  leave_users
+  run_luser
+  assert_error $err "The shell $bad is not valid."
+  assert_no_cmds
+  assert_eq "$(snapshot)" "$before" "nothing changes"
+done
+
 CASE="current shell is outside /etc/shells"
 restore_state; new_run
 usermod -s /opt/mysh alice

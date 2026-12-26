@@ -85,6 +85,16 @@ restore_state; mk2 "$K1"$'\n'
 ln -s /etc/hostname "$AK"
 listed "keys unreadable, authorized_keys2"
 
+CASE="unreadable authorized_keys, the user screen"
+new_run
+before=$(snapshot)
+open_user alice
+step "$T" cancel; screen=$STEP
+leave_users
+run_luser
+assert_row "$screen" "SSH keys" "unavailable, authorized_keys2"
+assert_eq "$(snapshot)" "$before" "nothing changes"
+
 CASE="warning once per opening, not on every key list"
 restore_state; new_run
 put_keys alice "$K1"; mk2 "$K1"$'\n'
