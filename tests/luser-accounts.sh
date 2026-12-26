@@ -183,6 +183,13 @@ load_group devs ; edit_group_members
 is "members: ops" "carol" "$(members ops)"
 is "members: devs" "al,bob" "$(members devs)"
 
+sed -i 's/^ops:.*/&,olduser/' /etc/group
+load_group ops
+is "members: missing accounts apart" "carol olduser" "$(join_comma "${G_MEMBERS[@]}") $(join_comma "${G_MISSING[@]}")"
+answers 'bob\ncarol' YES
+edit_group_members
+is "members: missing account named" "yes bob,carol" "$(shown "Removed, no such user: olduser") $(members ops)"
+
 ##### renaming
 
 answers 'alicia\nAlice Smith\n/home/alice' YES

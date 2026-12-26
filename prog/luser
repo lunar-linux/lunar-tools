@@ -794,16 +794,21 @@ load_user() {
 }
 
 
-# Read group $1 into the G_ variables. G_MEMBERS holds existing users only.
+# Read group $1 into the G_ variables. Members without an account go to
+# G_MISSING instead of G_MEMBERS.
 load_group() {
   local entry rest members member
 
   entry=$(account_entry group "$1") || return
   IFS=: read -r G_NAME rest G_GID members <<< "$entry"
   G_MEMBERS=()
+  G_MISSING=()
   while read -r member ; do
-    if [ -n "$member" ] && getent passwd "$member" > /dev/null ; then
+    [ -n "$member" ] || continue
+    if account_entry passwd "$member" > /dev/null ; then
       G_MEMBERS+=("$member")
+    else
+      G_MISSING+=("$member")
     fi
   done < <(tr , '\n' <<< "$members" | LC_ALL=C sort -u)
   mapfile -t G_PRIMARY < <(primary_users "$G_GID")
@@ -1712,7 +1717,7 @@ edit_group() {
 
 edit_group_members() {
   local name rest uid gecos n
-  local tags=() items=() system_tags=() system_items=() member_items=()
+  local tags=() items=() system_tags=() system_items=() member_items=() note=""
 
   while IFS=: read -r name rest uid rest gecos rest ; do
     gecos="${gecos%%,*}"
@@ -1733,12 +1738,17 @@ edit_group_members() {
   LIST_TAGS=("${G_MEMBERS[@]}" "${tags[@]}" "${system_tags[@]}")
   LIST_ITEMS=("${member_items[@]}" "${items[@]}" "${system_items[@]}")
   LIST_TICKED=("${G_MEMBERS[@]}")
+  # gpasswd replaces the whole list and only takes existing users
+  if [ ${#G_MISSING[@]} -gt 0 ] ; then
+    note=$(join_comma "${G_MISSING[@]}")
+    note="Removed, no such user: ${note//,/, }"
+  fi
 
   while checklist " Members of $G_NAME " "" ; do
     [ "$(join_comma "${LIST_TICKED[@]}")" == "$(join_comma "${G_MEMBERS[@]}")" ] && return
     task_new
     task_add gpasswd -M "$(join_comma "${LIST_TICKED[@]}")" "$G_NAME"
-    if task_confirm " Change $G_NAME? " "Change" ; then
+    if task_confirm " Change $G_NAME? " "Change" "$note" ; then
       task_run
       return
     fi
