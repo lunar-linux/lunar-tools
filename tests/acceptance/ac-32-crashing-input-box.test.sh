@@ -67,6 +67,37 @@ for returned in "" "$first"; do
   assert_lines "$AK" "$confirmed"
 done
 
+# a too long line is refused in the --form box, which reopens holding it
+toolong=$(long_line "$ED1 toolong-" 16384)
+start "too long in the --form box"
+crash_step "$T_ADD"
+step "$T_ADD" typed "$toolong"; second=$STEP
+step "$T_ERR" msg "" "test ! -s $AK"; err=$STEP
+step "$T_ADD" typed "$confirmed"; reopened=$STEP
+close_keys
+run_luser
+assert_form "$second"
+assert_msg "$err" "This line is too long (16383 characters at most)."
+assert_form "$reopened"
+assert_init "$reopened" "$toolong"
+assert_lines "$AK" "$confirmed"
+
+CASE="edit of a 2000 character line"
+limit=$(long_line "$ED1 old-" 2000)
+assert_eq "${#limit}" 2000 "test fixture: line length"
+reset_ssh
+put_keys "$limit"
+new_run
+open_keys
+key_action 1 Edit
+step "$(t_edit 1)" typed "$ED1 new"; box=$STEP
+close_keys
+run_luser
+assert_eq "$(dlg "$box" type)" inputbox "widget of the edit box"
+[ ! -f "$DLG/log/$box/widget" ] || fail "a 2000 character line opened a --form box"
+assert_init "$box" "$limit"
+assert_lines "$AK" "$ED1 new"
+
 CASE="edit of a 2001 character line"
 long=$(long_line "$ED1 old-" 2001)
 reset_ssh
