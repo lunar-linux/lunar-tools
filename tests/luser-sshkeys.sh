@@ -108,6 +108,78 @@ is "label invalid"  "[invalid] 1234567890123456789012345678901234567890" \
                     "$(ssh_key_label " 1234567890123456789012345678901234567890xyz")"
 is "label control"  "ssh-ed25519  a b"             "$(ssh_key_label "$ED1 a"$'\e'"b")"
 
+##### paths, reading and counting
+
+DIR=/home/alice/.ssh
+FILE=$DIR/authorized_keys
+OUT=/tmp/out
+
+# reset [CONTENT]: alice owns a clean .ssh, with a file if CONTENT is given
+reset() {
+  rm -rf "$DIR"
+  install -d -m 0700 -o alice -g alice "$DIR"
+  if [ $# -gt 0 ] ; then
+    printf "$1" > "$FILE"
+    chown alice:alice "$FILE"
+    chmod 0600 "$FILE"
+  fi
+}
+LINK="is a symbolic link. Refusing to manage SSH keys through it."
+
+ssh_keys_user alice
+is "user by name" "alice $(id -u alice) $(id -g alice) /home/alice" "$SK_USER $SK_UID $SK_GID $SK_HOME"
+ssh_keys_user "$(id -u bob)"
+is "user by uid" "bob /home/bob/.ssh/authorized_keys" "$SK_USER $SK_FILE"
+is "unknown user" "1" "$(ssh_keys_user nobody-here ; echo $?)"
+ssh_keys_user alice
+
+rm -rf $DIR           ; is "path: no .ssh"    "ok" "$(error_of ssh_keys_path_check)"
+reset                 ; is "path: no file"    "ok" "$(error_of ssh_keys_path_check)"
+reset ""              ; is "path: file"       "ok" "$(error_of ssh_keys_path_check)"
+is "path: no home"    "Home directory /nope does not exist." "$(SK_HOME=/nope ; error_of ssh_keys_path_check)"
+is "path: empty home" "Home directory  does not exist." "$(SK_HOME= ; error_of ssh_keys_path_check)"
+rm -rf $DIR ; ln -s /root $DIR  ; is "path: .ssh link"  "$DIR $LINK" "$(error_of ssh_keys_path_check)"
+rm -rf $DIR ; ln -s /none $DIR  ; is "path: .ssh dangling" "$DIR $LINK" "$(error_of ssh_keys_path_check)"
+rm -rf $DIR ; touch $DIR        ; is "path: .ssh file"  "$DIR is not a directory." "$(error_of ssh_keys_path_check)"
+reset ; ln -s /none $FILE       ; is "path: file link"  "$FILE $LINK" "$(error_of ssh_keys_path_check)"
+reset ; mkfifo $FILE            ; is "path: fifo"       "$FILE is not a regular file." "$(error_of ssh_keys_path_check)"
+reset ; mkdir $FILE             ; is "path: directory"  "$FILE is not a regular file." "$(error_of ssh_keys_path_check)"
+reset "x\n" ; ln $FILE $DIR/other
+is "path: hard link" "$FILE has more than one hard link. Refusing to manage SSH keys through it." "$(error_of ssh_keys_path_check)"
+
+reset ; echo old > $OUT ; ssh_keys_read $OUT ; is "read: missing" "0" "$(stat -c %s $OUT)"
+reset 'a\0b\r\nc' ; ssh_keys_read $OUT ; is "read: bytes" "$(sha256sum < $FILE)" "$(sha256sum < $OUT)"
+chown root:root $FILE ; ssh_keys_read $OUT ; is "read: root owned" "$(sha256sum < $FILE)" "$(sha256sum < $OUT)"
+reset ; ln -s /etc/shadow $FILE
+is "read: swapped link" "Could not read $FILE. 0" "$(error_of ssh_keys_read $OUT) $(stat -c %s $OUT)"
+reset ; mkfifo $FILE ; is "read: fifo does not hang" "0" "$(ssh_keys_read $OUT ; stat -c %s $OUT)"
+
+printf '# c\n\n  # d\none\n \t\n two \nthree' > $OUT ; ssh_keys_list $OUT
+is "list: numbers" "4 6 7" "$(IFS=' ' ; echo "${KEY_LINENO[*]}")"
+is "list: lines" "one| two |three" "$(IFS='|' ; echo "${KEY_LINES[*]}")"
+
+rm -rf $DIR                      ; is "count: no .ssh"   "none" "$(ssh_keys_summary alice)"
+reset                            ; is "count: no file"   "none" "$(ssh_keys_summary alice)"
+reset "# c\n\n"                  ; is "count: comments"  "none" "$(ssh_keys_summary alice)"
+reset "$ED1 a\n"                 ; is "count: one"       "1 key" "$(ssh_keys_summary "$(id -u alice)")"
+reset "$ED1 a\n$RSA1"            ; is "count: two"       "2 keys" "$(ssh_keys_summary alice)"
+reset "$ED1 a\nx\n"              ; is "count: 1+1"       "1 key, 1 invalid" "$(ssh_keys_summary alice)"
+reset "x\nssh-dss AAAA\n"        ; is "count: 0+2"       "0 keys, 2 invalid" "$(ssh_keys_summary alice)"
+reset ; ln -s /none $FILE        ; is "count: link"      "unavailable" "$(ssh_keys_summary alice)"
+
+##### home directory warning
+
+FIX="sshd will ignore these keys until this is fixed."
+home() { chown "$1" /home/alice ; chmod "$2" /home/alice ; ssh_keys_home_warning ; }
+is "home: ok"        "" "$(home alice 0755)"
+is "home: root"      "" "$(home root 0755)"
+is "home: 0775"      "/home/alice is writable by group or others (0775). $FIX" "$(home alice 0775)"
+is "home: 0757"      "/home/alice is writable by group or others (0757). $FIX" "$(home alice 0757)"
+is "home: setgid"    "/home/alice is writable by group or others (2775). $FIX" "$(home alice 2775)"
+is "home: bob"       "/home/alice is owned by bob. $FIX" "$(home bob 00755)"
+is "home: both"      "/home/alice is owned by bob. /home/alice is writable by group or others (0777). $FIX" "$(home bob 00777)"
+home alice 00755
+
 #### NEXT ####
 
 echo "$((COUNT - FAILED)) of $COUNT passed"

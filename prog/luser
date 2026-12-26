@@ -158,6 +158,143 @@ ssh_key_label() {
 }
 
 
+# Look up user $1 (name or UID) in SK_USER, SK_UID, SK_GID, SK_HOME and
+# derive the paths SK_DIR and SK_FILE
+ssh_keys_user() {
+  local entry
+
+  entry=$(getent passwd "$1") || return 1
+  SK_USER=$(echo "$entry" | cut -d: -f1)
+  SK_UID=$(echo "$entry" | cut -d: -f3)
+  SK_GID=$(echo "$entry" | cut -d: -f4)
+  SK_HOME=$(echo "$entry" | cut -d: -f6)
+  SK_DIR="$SK_HOME/.ssh"
+  SK_FILE="$SK_DIR/authorized_keys"
+}
+
+
+# The user controls everything below the home directory, so refuse
+# anything that could lead root to a file somewhere else
+ssh_keys_path_check() {
+  local path
+
+  KEY_ERROR=""
+  if [ -z "$SK_HOME" ] || [ ! -d "$SK_HOME" ] ; then
+    KEY_ERROR="Home directory $SK_HOME does not exist."
+    return 1
+  fi
+  for path in "$SK_DIR" "$SK_FILE" ; do
+    if [ -L "$path" ] ; then
+      KEY_ERROR="$path is a symbolic link. Refusing to manage SSH keys through it."
+      return 1
+    fi
+    [ -e "$path" ] || return 0
+    if [ "$path" == "$SK_DIR" ] ; then
+      if [ ! -d "$path" ] ; then
+        KEY_ERROR="$path is not a directory."
+        return 1
+      fi
+    elif [ ! -f "$path" ] ; then
+      KEY_ERROR="$path is not a regular file."
+      return 1
+    elif [ "$(stat -c %h -- "$path")" != "1" ] ; then
+      KEY_ERROR="$path has more than one hard link. Refusing to manage SSH keys through it."
+      return 1
+    fi
+  done
+}
+
+
+# Copy authorized_keys to the file $1, which becomes empty if there is none
+ssh_keys_read() {
+  : > "$1" || return 1
+  [ -e "$SK_FILE" ] || return 0
+  # Read as the user if possible, then a path swapped after our check only
+  # leads to files they can read anyway. Root is needed for a file with the
+  # wrong owner. nofollow and nonblock refuse symlinks and do not hang on FIFOs.
+  chroot --userspec="$SK_USER" / \
+    dd if="$SK_FILE" iflag=nofollow,nonblock status=none > "$1" 2> /dev/null && return 0
+  dd if="$SK_FILE" iflag=nofollow,nonblock status=none > "$1" 2> /dev/null && return 0
+  KEY_ERROR="Could not read $SK_FILE."
+  return 1
+}
+
+
+# Set KEY_LINES to the lines in file $1 that are not blank or comments, and
+# KEY_LINENO to their line numbers
+ssh_keys_list() {
+  local all n
+
+  KEY_LINES=()
+  KEY_LINENO=()
+  mapfile -t all < "$1"
+  for (( n=0 ; n<${#all[@]} ; n++ )) ; do
+    ssh_key_trim "${all[n]}"
+    if [ -n "$KEY_TRIMMED" ] && [ "${KEY_TRIMMED:0:1}" != "#" ] ; then
+      KEY_LINES+=("${all[n]}")
+      KEY_LINENO+=($((n + 1)))
+    fi
+  done
+}
+
+
+# Print the number of keys of user $1 for the property menu
+ssh_keys_summary() {
+  local tmp line valid=0 invalid=0 text
+
+  if ! ssh_keys_user "$1" || ! ssh_keys_path_check || ! temp_create tmp "sshkeys" ; then
+    echo "unavailable"
+    return
+  fi
+  if ! ssh_keys_read "$tmp" ; then
+    temp_destroy "$tmp"
+    echo "unavailable"
+    return
+  fi
+  ssh_keys_list "$tmp"
+  temp_destroy "$tmp"
+
+  for line in "${KEY_LINES[@]}" ; do
+    if ssh_key_check "$line" ; then
+      valid=$((valid + 1))
+    else
+      invalid=$((invalid + 1))
+    fi
+  done
+  if [ $((valid + invalid)) -eq 0 ] ; then
+    text="none"
+  elif [ $valid -eq 1 ] ; then
+    text="1 key"
+  else
+    text="$valid keys"
+  fi
+  if [ $invalid -gt 0 ] ; then
+    text="$text, $invalid invalid"
+  fi
+  echo "$text"
+}
+
+
+# Print why sshd (StrictModes) would ignore the keys because of the home
+# directory, nothing if it is fine
+ssh_keys_home_warning() {
+  local uid owner mode text=""
+
+  uid=$(stat -L -c %u -- "$SK_HOME")
+  owner=$(stat -L -c %U -- "$SK_HOME")
+  mode=$(stat -L -c %a -- "$SK_HOME")
+  if [ "$uid" != "0" ] && [ "$uid" != "$SK_UID" ] ; then
+    text="$SK_HOME is owned by $owner. "
+  fi
+  if (( (8#$mode & 8#022) != 0 )) ; then
+    text="$text$SK_HOME is writable by group or others ($(printf '%04o' "$((8#$mode))")). "
+  fi
+  if [ -n "$text" ] ; then
+    echo "${text}sshd will ignore these keys until this is fixed."
+  fi
+}
+
+
 list_user_data() {
   NAME=$(echo $1)
   USTRING=$(getent passwd $1)
