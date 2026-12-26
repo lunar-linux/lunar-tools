@@ -31,7 +31,7 @@ assert_row $list bob "Bob Jones users disabled"
 assert_row $list carol ""
 assert_row $list dave "Abcdefghij Klmnopq alpha,bravo,char"
 assert_row $list erin "disabled"
-assert_row $list frank "1 SSH key"
+assert_row $list frank "1 SSH key, 1 invalid"
 assert_row $list root "root"
 assert_row $list "[system]" "Show system accounts"
 pass
