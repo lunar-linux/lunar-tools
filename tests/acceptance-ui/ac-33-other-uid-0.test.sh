@@ -9,7 +9,7 @@ start() {
   restore_state; new_run
   before=$(snapshot)
   go_users
-  step "$T_USERS" pick "[system]"   # toor is reachable whether or not it is listed by default
+  step "$T_USERS" system   # toor is reachable whether or not it is listed by default
   step "$T_USERS" pick toor
 }
 # refused MESSAGE: the Error, then back out

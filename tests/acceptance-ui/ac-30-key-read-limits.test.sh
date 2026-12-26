@@ -44,7 +44,7 @@ CASE="101 damaged keys"
 put_keys alice "$(damaged_keys 101)"
 screen
 assert_row $screen "SSH keys" "101 keys"
-assert_row $list alice "101 SSH keys"
+assert_row $list alice "- - 101 SSH keys"
 
 CASE="100 damaged keys"
 put_keys alice "$(damaged_keys 100)"

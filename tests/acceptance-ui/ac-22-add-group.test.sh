@@ -9,10 +9,10 @@ add() {
   new_run
   go_groups
   if [ "${2-}" = system ]; then
-    step "$T_GROUPS" pick "[system]"
-    step "$T_GROUPS" pick "[new system]"
+    step "$T_GROUPS" system
+    step "$T_GROUPS" add; step " Add " pick "System group"
   else
-    step "$T_GROUPS" pick "[new]"
+    step "$T_GROUPS" add
   fi
   step "$T_ADDGRP" type "$1"; input=$STEP
   step " Create group $1? " yes; sum=$STEP
@@ -49,7 +49,7 @@ refused() {
   local before
   before=$(snapshot)
   go_groups
-  step "$T_GROUPS" pick "[new]"
+  step "$T_GROUPS" add
   step "$T_ADDGRP" type "$1"
   step "$T_ERR" ok; err=$STEP
   step "$T_ADDGRP" cancel; again=$STEP

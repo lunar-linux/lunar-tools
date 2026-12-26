@@ -24,14 +24,12 @@ go_users; step "$T_USERS" cancel; step "$T_MAIN" cancel
 list=2
 run_luser
 
-assert_menu $list "$T_USERS" "[new]" alice bob carol dave erin frank root "[system]"
-assert_row $list "[new]" "Add a user"
+assert_list $list "$T_USERS" "User Full name Groups Login / SSH keys" "Show system" alice bob carol dave erin frank root
 assert_row $list alice "Alice Smith audio,wheel 2 SSH keys"
 assert_row $list bob "Bob Jones users disabled"
-assert_row $list carol ""
-assert_row $list dave "Abcdefghij Klmnopq alpha,bravo,char"
-assert_row $list erin "disabled"
-assert_row $list frank "1 SSH key, 1 invalid"
-assert_row $list root "root"
-assert_row $list "[system]" "Show system accounts"
+assert_row $list carol "- - -"
+assert_row $list dave "Abcdefghij Klmnopq alpha,bravo,char -"
+assert_row $list erin "- - disabled"
+assert_row $list frank "- - 1 SSH key, 1 invalid"
+assert_row $list root "root - -"
 pass

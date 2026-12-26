@@ -35,7 +35,7 @@ CASE="user created in luser"
 new_run
 T_PROPS=" carol (UID $(($(id -u locked) + 1)), group carol) "
 step "$T_MAIN" pick "Users"
-step "$T_USERS" pick "[new]"
+step "$T_USERS" add
 step " Add a user " typed $'carol\n\n\n/bin/bash\n\n'
 step " Groups for carol " typed ""
 step " Create user carol? " yes

@@ -37,7 +37,7 @@ ADD=(Username "Full name" "Home directory" Shell Password "Repeat password")
 
 CASE="add a user, and reopened after a mistake"
 go_users
-step "$T_USERS" pick "[new]"
+step "$T_USERS" add
 fill "$T_ADD" Username=Bad; first=$STEP
 step "$T_ERR" ok
 step "$T_ADD" cancel; again=$STEP
@@ -49,8 +49,8 @@ assert_limits $again "${ADD[@]}"
 CASE="add a system user"
 new_run
 go_users
-step "$T_USERS" pick "[system]"
-step "$T_USERS" pick "[new system]"
+step "$T_USERS" system
+step "$T_USERS" add; step " Add " pick "System user"
 step "$T_ADDSYS" cancel; form=$STEP
 leave_users
 run_luser

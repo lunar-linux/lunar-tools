@@ -17,7 +17,7 @@ mistake() {
   restore_state; new_run
   before=$(snapshot)
   go_users
-  step "$T_USERS" pick "[new]"
+  step "$T_USERS" add
   fill "$T_ADD" "Username=$u" "Full name=$f" "Home directory=$h" "Shell=$s" \
     "Password=$6" "Repeat password=$7"
   step "$T_ERR" ok; err=$STEP
@@ -42,7 +42,7 @@ accepted() {
   CASE="accepted $u|$f"
   restore_state; new_run
   go_users
-  step "$T_USERS" pick "[new]"
+  step "$T_USERS" add
   fill "$T_ADD" "Username=$u" "Full name=$f" Password=Sekret-1 "Repeat password=Sekret-1"
   step " Groups for $u " ok
   step " Create user $u? " yes

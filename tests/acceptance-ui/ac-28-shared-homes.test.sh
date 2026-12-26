@@ -20,7 +20,7 @@ open() {
   restore_state; new_run
   T=$(t_user "$1")
   go_users
-  step "$T_USERS" pick "[system]"
+  step "$T_USERS" system
   step "$T_USERS" pick "$1"
 }
 leave() { step "$T" cancel; leave_users; run_luser; }

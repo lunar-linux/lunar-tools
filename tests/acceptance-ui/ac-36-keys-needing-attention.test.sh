@@ -47,10 +47,10 @@ for spec in \
   IFS='|' read -r fix want <<<"$spec"
   CASE="$fix"
   reset; "fix_$fix"
-  listed "$want"
+  listed "- - ${want:--}"
   CASE="$fix, disabled user"
   disable_alice
-  listed disabled
+  listed "- - disabled"
 done
 
 CASE="after the full name and groups"

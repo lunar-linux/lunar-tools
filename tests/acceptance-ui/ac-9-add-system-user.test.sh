@@ -6,8 +6,8 @@
 add() {
   new_run
   go_users
-  step "$T_USERS" pick "[system]"
-  step "$T_USERS" pick "[new system]"
+  step "$T_USERS" system
+  step "$T_USERS" add; step " Add " pick "System user"
   fill "$T_ADDSYS" "Username=$1" "Full name=Service $1" "Home directory=$2"; form=$STEP
   opt " Groups for $1 " ok
   step "*" yes; summary=$STEP
@@ -52,8 +52,8 @@ assert_eq "$(stat -c '%F %U' /srv/svc2)" "directory svc2" "home created"
 shell_filled() {
   new_run
   go_users
-  step "$T_USERS" pick "[system]"
-  step "$T_USERS" pick "[new system]"
+  step "$T_USERS" system
+  step "$T_USERS" add; step " Add " pick "System user"
   step "$T_ADDSYS" cancel; form=$STEP
   leave_users
   run_luser

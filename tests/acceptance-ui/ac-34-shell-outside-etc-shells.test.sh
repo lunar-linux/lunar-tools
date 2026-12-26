@@ -49,7 +49,7 @@ done
 CASE="add a user with /opt/mysh"
 restore_state; new_run
 go_users
-step "$T_USERS" pick "[new]"
+step "$T_USERS" add
 fill "$T_ADD" Username=carol Shell=/opt/mysh
 step " Groups for carol " ok
 step " Create user carol? " yes
@@ -64,7 +64,7 @@ for bad in "${BAD[@]}"; do
   restore_state; new_run
   before=$(snapshot)
   go_users
-  step "$T_USERS" pick "[new]"
+  step "$T_USERS" add
   fill "$T_ADD" Username=carol "Shell=$bad"
   step "$T_ERR" ok; err=$STEP
   step "$T_ADD" cancel
@@ -80,8 +80,8 @@ system_form() {
   restore_state; new_run
   before=$(snapshot)
   go_users
-  step "$T_USERS" pick "[system]"
-  step "$T_USERS" pick "[new system]"
+  step "$T_USERS" system
+  step "$T_USERS" add; step " Add " pick "System user"
 }
 
 CASE="add a system user with /opt/mysh"

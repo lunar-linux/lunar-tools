@@ -26,7 +26,7 @@ delete() {
   assert_summarised
   assert_eq "$(dlg $q defaultno)" yes "No preselected"
   assert_no_user alice
-  assert_eq "$(tags $list)" "$(printf '%s\n' '[new]' bob root '[system]')" "user list after deleting"
+  assert_eq "$(tags $list)" "$(printf '%s\n' bob root)" "user list after deleting"
   assert_eq "$(cat /srv/alice-file)" elsewhere "files elsewhere stay"
 }
 

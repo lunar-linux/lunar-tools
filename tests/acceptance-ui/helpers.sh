@@ -147,11 +147,12 @@ wr(log + '/type', kind)
 wr(log + '/lines', ''.join(l.strip() + '\n' for l in text.split('\n')))
 wr(log + '/norm', flat(text))
 wr(log + '/init', init)
-wr(log + '/items', ''.join('%s\t%s\t%s\n' % (t, flat(d), s) for t, d, s in items))
+wr(log + '/items', ''.join('%s\t%s\t%s\n' % (t.rstrip(' '), flat(d), s) for t, d, s in items))
 wr(log + '/fields', ''.join('%s\t%s\t%s\n' % tuple(f) for f in fields))
 defaultno = '--defaultno' in opts or opts.get('--default-button') == 'no'
 wr(log + '/defaultno', 'yes' if defaultno else 'no')
-for name in ('default-item', 'ok-label', 'cancel-label', 'yes-label', 'no-label'):
+for name in ('default-item', 'ok-label', 'cancel-label', 'yes-label', 'no-label',
+             'extra-label', 'help-label'):
     wr(log + '/' + name, opts.get('--' + name, ''))
 
 def describe():
@@ -168,7 +169,7 @@ if '--stdout' not in opts:
     broken('dialog called without --stdout: ' + describe())
 
 NEED = {'pick': ('menu', 'radiolist'), 'check': ('checklist',), 'fill': ('form', 'mixedform'),
-        'type': ('inputbox', 'passwordbox'), 'yes': ('yesno',), 'no': ('yesno',),
+        'type': ('inputbox', 'passwordbox'), 'add': ('menu',), 'system': ('menu',), 'yes': ('yesno',), 'no': ('yesno',),
         'escq': ('yesno',)}
 
 n = int(rd(D + '/pos', '0')) + 1
@@ -204,9 +205,18 @@ if action == 'no':
     sys.exit(1)
 if action == 'yes':
     sys.exit(0)
+if action in ('add', 'system'):
+    button = {'add': '--extra-button', 'system': '--help-button'}[action]
+    if button not in opts or not items:
+        broken('no %s button in %s' % (action, describe()))
+    tags = [it[0] for it in items]
+    tag = opts.get('--default-item', '')
+    sys.stdout.write(('HELP ' if action == 'system' else '') + (tag if tag in tags else tags[0]))
+    sys.exit(3 if action == 'add' else 2)
 if action == 'pick':
-    if any(it[0] == value for it in items):
-        out(value)
+    for it in items:
+        if it[0].rstrip(' ') == value:
+            out(it[0])
     broken('%s %r has no item %r; items: %r' % (kind, title, value, [it[0] for it in items]))
 if action == 'type':
     out(value)
@@ -291,7 +301,7 @@ new_run() {
 new_run
 
 # step TITLE ACTION [VALUE]   TITLE is exact, re:REGEX, or * (anything but Error)
-# Actions: pick TAG | check "+tag -tag -*" | fill "Label=value"... | type TEXT |
+# Actions: pick TAG | add | system (the buttons of a list) | check "+tag -tag -*" | fill "Label=value"... | type TEXT |
 #          ok | yes | no | cancel | esc | escq (Esc, on a yes/no dialog only)
 step() {
   STEP=$((STEP + 1))
@@ -410,6 +420,14 @@ assert_menu() { # assert_menu STEP TITLE TAG...
 assert_row() { # assert_row STEP TAG TEXT (spaces collapsed)
   dlg "$1" items | cut -f1 | grep -qxF -e "$2" || fail "dialog at step $1 has no row '$2'"
   assert_eq "$(row "$1" "$2")" "$3" "text of row '$2' (step $1)"
+}
+assert_list() { # assert_list STEP TITLE HEADER SYSTEM-BUTTON TAG...: a user or group list
+  local at=$1 title=$2 header=$3 system=$4
+  shift 4
+  assert_menu "$at" "$title" "$@"
+  assert_eq "$(dlg "$at" norm)" "$header" "header of '$title' (step $at)"
+  assert_eq "$(dlg "$at" extra-label)" Add "extra button of '$title'"
+  assert_eq "$(dlg "$at" help-label)" "$system" "help button of '$title'"
 }
 checks() { dlg "$1" items | awk -F'\t' '{ print $1 ":" $3 }'; }
 assert_checks() { # assert_checks STEP "tag:on|off"...

@@ -9,7 +9,7 @@ for B in cancel esc; do
   restore_state; new_run
   before=$(snapshot)
   go_users
-  step "$T_USERS" pick "[new]"
+  step "$T_USERS" add
   fill "$T_ADD" "${FIELDS[@]}" "Home directory=/srv/carol"
   step " Groups for carol " check "+audio +users"
   step " Create user carol? " "$B"
@@ -38,7 +38,7 @@ existing() {
   local before
   before=$(find "$3" -printf '%p %y %m %u:%g %s\n' | sort)
   go_users
-  step "$T_USERS" pick "[new]"
+  step "$T_USERS" add
   fill "$T_ADD" "${FIELDS[@]}" "Home directory=$2"
   step " Groups for carol " ok
   step " Create user carol? " yes; summary=$STEP
@@ -55,7 +55,7 @@ existing "given home exists" /srv/old /srv/old
 CASE="home does not exist"
 restore_state; new_run
 go_users
-step "$T_USERS" pick "[new]"
+step "$T_USERS" add
 fill "$T_ADD" "${FIELDS[@]}" "Home directory="
 step " Groups for carol " ok
 step " Create user carol? " cancel; summary=$STEP

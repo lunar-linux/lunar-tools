@@ -3,7 +3,7 @@
 . "$(dirname "$0")/helpers.sh"
 save_state
 go_users
-step "$T_USERS" pick "[new]"
+step "$T_USERS" add
 fill "$T_ADD" Username=carol Password= "Repeat password=Sekret-1"
 step "$T_ERR" ok; err=$STEP
 step "$T_ADD" cancel

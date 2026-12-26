@@ -14,7 +14,7 @@ rejected() {
   local before
   before=$(snapshot)
   go_users
-  step "$T_USERS" pick "[new]"
+  step "$T_USERS" add
   fill "$T_ADD" "${FULL[@]}" "$@"
   step "$T_ERR" ok; err=$STEP
   step "$T_ADD" cancel
@@ -32,7 +32,7 @@ created() {
   shift 2
   restore_state; new_run
   go_users
-  step "$T_USERS" pick "[new]"
+  step "$T_USERS" add
   fill "$T_ADD" "${FULL[@]}" "$@"
   step " Groups for carol " check "$tick"
   step " Create user carol? " yes; summary=$STEP

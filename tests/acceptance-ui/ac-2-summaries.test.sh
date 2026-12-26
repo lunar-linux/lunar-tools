@@ -155,7 +155,7 @@ for B in no escq; do
 
   begin "create group"
   go_groups
-  step "$T_GROUPS" pick "[new]"
+  step "$T_GROUPS" add
   step "$T_ADDGRP" type ops
   step " Create group ops? " $B
   step "$T_ADDGRP" cancel; input=$STEP

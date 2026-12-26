@@ -32,7 +32,7 @@ view() {
   step "$KEYS" cancel
   close_user alice
   run_luser
-  assert_row "$list" alice "$1"
+  assert_row "$list" alice "- - ${1:--}"
   assert_row "$screen" "SSH keys" "$2"
   if [ -n "$warn" ]; then
     assert_eq "$(dlg "$warn" type)" msgbox "warning dialog type"
@@ -83,7 +83,7 @@ listed "Alice Smith audio authorized_keys2"
 CASE="unreadable authorized_keys"
 restore_state; mk2 "$K1"$'\n'
 ln -s /etc/hostname "$AK"
-listed "keys unreadable, authorized_keys2"
+listed "- - keys unreadable, authorized_keys2"
 
 CASE="unreadable authorized_keys, the user screen"
 new_run
@@ -113,5 +113,5 @@ assert_eq "$(dlg $again norm)" "$MSG" "warning when opened again"
 CASE="disabled user"
 restore_state; put_keys alice "$K1"; mk2 "$K1"$'\n'
 usermod -e 1 alice
-listed "disabled, authorized_keys2"
+listed "- - disabled, authorized_keys2"
 pass

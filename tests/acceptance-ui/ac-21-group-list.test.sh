@@ -6,6 +6,7 @@ usermod -aG devs alice
 usermod -aG devs bob
 groupadd -g 900 wheel
 cp /etc/login.defs /tmp/login.defs.orig
+H="Group Members"
 all() { cut -d: -f1 /etc/group | sort; }
 
 limits() {
@@ -16,25 +17,44 @@ listed() { # listed NAME...: the default list
   new_run
   go_groups; step "$T_GROUPS" cancel; step "$T_MAIN" cancel
   run_luser
-  assert_menu 2 "$T_GROUPS" "[new]" "$@" "[system]"
+  assert_list 2 "$T_GROUPS" "$H" "Show system" "$@"
 }
 
 CASE="list and toggle"
 go_groups
-step "$T_GROUPS" pick "[system]"
-step "$T_GROUPS" pick "[system]"
+step "$T_GROUPS" system
+step "$T_GROUPS" system
 step "$T_GROUPS" cancel
 step "$T_MAIN" cancel
 run_luser
-assert_menu 2 "$T_GROUPS" "[new]" alice bob devs "[system]"
-assert_row 2 "[new]" "Add a group"
-assert_row 2 alice ""
+assert_list 2 "$T_GROUPS" "$H" "Show system" alice bob devs
+assert_row 2 alice "-"
 assert_row 2 devs "alice,bob"
-assert_row 2 "[system]" "Show system groups"
 # shellcheck disable=SC2046
-assert_menu 3 "$T_GROUPS" "[new]" "[new system]" $(all) "[system]"
-assert_row 3 "[new system]" "Add a system group"
-assert_menu 4 "$T_GROUPS" "[new]" alice bob devs "[system]"
+assert_list 3 "$T_GROUPS" "$H" "Hide system" $(all)
+assert_list 4 "$T_GROUPS" "$H" "Show system" alice bob devs
+
+CASE="Back in the form for a group returns to the list"
+new_run
+go_groups
+step "$T_GROUPS" system
+step "$T_GROUPS" add
+step " Add " pick Group; choice=$STEP
+step "$T_ADDGRP" cancel
+leave_groups
+run_luser
+assert_menu $choice " Add " Group "System group"
+
+CASE="no groups to list"
+limits "GID_MIN 50000" "GID_MAX 60000"
+new_run
+go_groups
+step "$T_GROUPS" pick "(none)"
+step "$T_GROUPS" add; step "$T_ADDGRP" cancel
+leave_groups
+run_luser
+assert_list 2 "$T_GROUPS" "$H" "Show system" "(none)"
+limits "GID_MIN 1000" "GID_MAX 60000"
 
 CASE="members cut to 40"
 names=()

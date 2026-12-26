@@ -3,7 +3,7 @@
 . "$(dirname "$0")/helpers.sh"
 
 go_users
-step "$T_USERS" pick "[new]"; list=$STEP
+step "$T_USERS" add; list=$STEP
 fill "$T_ADD" Username=carol "Full name=Carol White" "Home directory=" Shell=/bin/bash \
   Password=Sekret-1 "Repeat password=Sekret-1"; form=$STEP
 step " Groups for carol " check "+audio"; groups=$STEP
@@ -12,7 +12,7 @@ step " carol (UID 1002, group carol) " cancel; screen=$STEP
 leave_users
 run_luser
 
-assert_row $list "[new]" "Add a user"
+assert_eq "$(dlg $list extra-label)" Add "button to add a user"
 assert_fields $form Username "Full name" "Home directory" Shell Password "Repeat password"
 assert_field $form Username ""
 assert_field $form "Full name" ""

@@ -4,7 +4,7 @@
 groupadd -g 900 wheel
 open_wheel() {
   go_groups
-  step "$T_GROUPS" pick "[system]"
+  step "$T_GROUPS" system
   step "$T_GROUPS" pick wheel
 }
 CASE="rename"
@@ -21,7 +21,7 @@ assert_eq "$(gr admins 3)" 900 "GID kept"
 CASE="delete"
 new_run
 go_groups
-step "$T_GROUPS" pick "[system]"
+step "$T_GROUPS" system
 step "$T_GROUPS" pick admins
 step " admins (GID 900) " pick Delete
 step " Delete group admins? " yes

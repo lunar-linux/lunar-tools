@@ -17,11 +17,11 @@ walk() {
   g=$(t_group devs)
   m=
   main Users;  step "$T_USERS" "$B"
-  main Users;  step "$T_USERS" pick "[system]"; step "$T_USERS" "$B"
+  main Users;  step "$T_USERS" system; step "$T_USERS" "$B"
   main Users
-  step "$T_USERS" pick "[new]";      step "$T_ADD" "$B"
-  step "$T_USERS" pick "[system]"
-  step "$T_USERS" pick "[new system]"; step "$T_ADDSYS" "$B"
+  step "$T_USERS" add;      step "$T_ADD" "$B"
+  step "$T_USERS" system
+  step "$T_USERS" add; step " Add " pick "System user"; step "$T_ADDSYS" "$B"
   step "$T_USERS" pick alice
   step "$u" pick Details;         step " Details for alice " "$B"
   step "$u" pick Password;        step " Password for alice " "$B"
@@ -38,7 +38,7 @@ walk() {
   step "$T_USERS" "$B"
   main Groups; step "$T_GROUPS" "$B"
   main Groups
-  step "$T_GROUPS" pick "[new]"; step "$T_ADDGRP" "$B"
+  step "$T_GROUPS" add; step "$T_ADDGRP" "$B"
   step "$T_GROUPS" pick devs
   step "$g" pick Members;        step " Members of devs " "$B"
   step "$g" pick Rename;         step " Rename group devs " "$B"

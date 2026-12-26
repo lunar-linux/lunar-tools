@@ -161,7 +161,7 @@ answers 'bob\n--help \n/home/bob' YES
 edit_user_details
 is "dash: the added space is no change" "YES" "$(cat /tmp/answers)"
 list_users no
-is "list: dash name" "--help" "$(for (( n=0 ; n<${#USER_ROWS[@]} ; n+=2 )) ; do [ "${USER_ROWS[n]}" == bob ] && echo ${USER_ROWS[n+1]} | tr -d ' ' ; done)"
+is "list: dash name" "--help--" "$(for (( n=0 ; n<${#USER_ROWS[@]} ; n+=2 )) ; do [ "${USER_ROWS[n]}" == bob ] && echo ${USER_ROWS[n+1]} | tr -d ' ' ; done)"
 
 ##### nothing carries over between users or groups
 

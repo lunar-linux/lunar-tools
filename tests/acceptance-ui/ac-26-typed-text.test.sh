@@ -16,7 +16,7 @@ for x in "${INPUTS[@]}"; do
   CASE="add user, username '$x'"
   begin
   go_users
-  step "$T_USERS" pick "[new]"
+  step "$T_USERS" add
   fill "$T_ADD" "Username=$x"
   step "$T_ERR" ok; err=$STEP
   step "$T_ADD" cancel
@@ -29,7 +29,7 @@ for x in "${INPUTS[@]}"; do
   CASE="add group, name '$x'"
   begin
   go_groups
-  step "$T_GROUPS" pick "[new]"
+  step "$T_GROUPS" add
   step "$T_ADDGRP" type "$x"
   step "$T_ERR" ok; err=$STEP
   step "$T_ADDGRP" cancel
@@ -71,7 +71,7 @@ for x in "${INPUTS[@]}"; do
   CASE="shell '$x'"
   begin
   go_users
-  step "$T_USERS" pick "[new]"
+  step "$T_USERS" add
   fill "$T_ADD" Username=carol "Shell=$x"
   step "$T_ERR" ok; err=$STEP
   step "$T_ADD" cancel
@@ -93,8 +93,8 @@ done
 # system_form Field=value...: from the system user form
 system_form() {
   go_users
-  step "$T_USERS" pick "[system]"
-  step "$T_USERS" pick "[new system]"
+  step "$T_USERS" system
+  step "$T_USERS" add; step " Add " pick "System user"
   fill "$T_ADDSYS" "$@"
 }
 refused_system() { # refused_system MESSAGE Field=value...
@@ -154,7 +154,7 @@ CASE="add form: full name, home, password"
 begin
 HOME_TYPED='/srv/h"o'\''m $(touch /tmp/ran);\e'
 go_users
-step "$T_USERS" pick "[new]"
+step "$T_USERS" add
 fill "$T_ADD" Username=carol "Full name=$V" "Home directory=$HOME_TYPED" \
   "Password=$P" "Repeat password=$P"
 step " Groups for carol " ok

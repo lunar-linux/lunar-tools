@@ -1119,6 +1119,82 @@ self_warning() {
 # Users
 ############################################################
 
+# Print the width of the terminal
+screen_width() {
+  local size
+
+  size=$( { stty size < /dev/tty ; } 2> /dev/null)
+  size="${size#* }"
+  [[ "$size" =~ ^[1-9][0-9]*$ ]] && echo "$size" || echo 80
+}
+
+
+# list_menu TITLE SYSTEM DEFAULT TAG-HEADER TEXT-HEADER [TAG TEXT...]
+#
+# A list with a header above the columns and the buttons Open, Add, Back and
+# Show/Hide system. SYSTEM is "yes" when system accounts are shown. Sets CHOICE
+# to the selected row and ACTION to "open", "add" or "system". Fails on Back.
+list_menu() {
+  local title="$1" system="$2" default="$3" head="$4" texthead="$5"
+  local args=() tags=() texts=() width=0 textwidth room indent n ret
+
+  shift 5
+  [ $# -gt 0 ] || set -- "(none)" ""
+  # Dialog centers the rows, depending on how wide they are. Keep them between
+  # the width of the buttons and that of the screen, to know where they start.
+  textwidth=${#texthead}
+  while [ $# -gt 0 ] ; do
+    tags+=("$1")
+    texts+=("$2")
+    [ ${#1} -gt $width ] && width=${#1}
+    [ ${#2} -gt $textwidth ] && textwidth=${#2}
+    shift 2
+  done
+  [ ${#head} -gt $width ] && width=${#head}
+  room=$(($(screen_width) - 10 - width))
+  [ $((width + textwidth)) -lt 60 ] && textwidth=$((60 - width))
+  [ $textwidth -gt $room ] && textwidth=$room
+  [ $textwidth -lt 1 ] && textwidth=1
+  indent=$(((room - textwidth) / 2 + 1))
+  [ $indent -gt 4 ] && indent=4
+  [ $indent -lt 1 ] && indent=1
+
+  for (( n=0 ; n<${#tags[@]} ; n++ )) ; do
+    printf -v PADDED '%-*s' $textwidth "${texts[n]}"
+    # Dialog cuts a text that is too long, but also narrows wide names for it
+    [ $((width * 10)) -gt $((room * 3)) ] && PADDED="${PADDED:0:textwidth}"
+    dialog_escape "$PADDED"
+    # The header has to fit above the names
+    [ $n == 0 ] && pad "${tags[n]}" $width || PADDED="${tags[n]}"
+    [ "$default" == "${tags[n]}" ] && default="$PADDED"
+    args+=("$PADDED" "${ESCAPED[@]}")
+  done
+  pad "$head" $width
+  head="$PADDED"
+  pad "$texthead" $textwidth
+  printf -v head '%*s%s  %s' $indent "" "$head" "$PADDED"
+
+  [ "$system" == "yes" ] && system="Hide system" || system="Show system"
+  CHOICE=$($DIALOG --title "$title" --no-collapse     \
+                   --ok-label "Open"                  \
+                   --extra-button --extra-label "Add" \
+                   --cancel-label "Back"              \
+                   --help-button --help-label "$system" \
+                   --default-item "$default"          \
+                   --menu "$head" 0 0 0 "${args[@]}")
+  ret=$?
+  case $ret in
+    0) ACTION="open" ;;
+    2) ACTION="system"
+       CHOICE="${CHOICE#HELP }" ;;
+    3) ACTION="add" ;;
+    *) return 1 ;;
+  esac
+  CHOICE="${CHOICE%"${CHOICE##*[! ]}"}"
+  return 0
+}
+
+
 # Set PADDED to the first $2 characters of $1, filled up with spaces
 pad() {
   local text="${1:0:$2}"
@@ -1169,11 +1245,10 @@ list_users() {
       keys="${keys:+$keys, }authorized_keys2"
     fi
     fullname="${gecos%%,*}"
-    pad "$fullname" 18
+    pad "${fullname:--}" 18
     text="$PADDED  "
-    pad "${groups[$name]}" 16
-    text="$text$PADDED  $keys"
-    [ -n "${text// }" ] || text=""
+    pad "${groups[$name]:--}" 16
+    text="$text$PADDED  ${keys:--}"
     USER_ROWS+=("$name" "$text")
   done < <(getent passwd | LC_ALL=C sort -t : -k 1,1)
 }
@@ -1181,28 +1256,29 @@ list_users() {
 
 # The list of users. USER_ITEM is the row the cursor starts on.
 users_menu() {
-  local system="no" rows
+  local system="no" header
 
-  USER_ITEM="[new]"
+  USER_ITEM=""
+  printf -v header '%-18s  %-16s  %s' "Full name" "Groups" "Login / SSH keys"
   while true ; do
     list_users $system
-    rows=("[new]" "Add a user")
-    if [ $system == "yes" ] ; then
-      rows+=("[new system]" "Add a system user" "${USER_ROWS[@]}" "[system]" "Hide system accounts")
-    else
-      rows+=("${USER_ROWS[@]}" "[system]" "Show system accounts")
-    fi
-    menu " Users " "" "$USER_ITEM" "${rows[@]}" || return
+    list_menu " Users " $system "$USER_ITEM" "User" "$header" "${USER_ROWS[@]}" || return
     USER_ITEM="$CHOICE"
-    case "$CHOICE" in
-      "[new]")
-        add_user ;;
-      "[new system]")
-        add_system_user ;;
-      "[system]")
+    case "$ACTION" in
+      "system")
         [ $system == "yes" ] && system="no" || system="yes" ;;
+      "add")
+        if [ $system == "no" ] ; then
+          add_user
+        elif menu " Add " "" "" "User"        "A user who can log in"   \
+                                "System user" "An account for a service" ; then
+          case "$CHOICE" in
+            "User") add_user ;;
+            *)      add_system_user ;;
+          esac
+        fi ;;
       *)
-        edit_user "$CHOICE" ;;
+        [ "$CHOICE" == "(none)" ] || edit_user "$CHOICE" ;;
     esac
   done
 }
@@ -1661,31 +1737,32 @@ delete_user() {
 groups_menu() {
   local system="no" rows name rest gid members
 
-  GROUP_ITEM="[new]"
+  GROUP_ITEM=""
   while true ; do
-    rows=("[new]" "Add a group")
-    [ $system == "yes" ] && rows+=("[new system]" "Add a system group")
+    rows=()
     while IFS=: read -r name rest gid members ; do
       if [ $system == "yes" ] || ! is_system_group "$gid" ; then
-        rows+=("$name" "${members:0:40}")
+        members="${members:0:40}"
+        rows+=("$name" "${members:--}")
       fi
     done < <(getent group | LC_ALL=C sort -t : -k 1,1)
-    if [ $system == "yes" ] ; then
-      rows+=("[system]" "Hide system groups")
-    else
-      rows+=("[system]" "Show system groups")
-    fi
-    menu " Groups " "" "$GROUP_ITEM" "${rows[@]}" || return
+    list_menu " Groups " $system "$GROUP_ITEM" "Group" "Members" "${rows[@]}" || return
     GROUP_ITEM="$CHOICE"
-    case "$CHOICE" in
-      "[new]")
-        add_group "group" ;;
-      "[new system]")
-        add_group "system group" -r ;;
-      "[system]")
+    case "$ACTION" in
+      "system")
         [ $system == "yes" ] && system="no" || system="yes" ;;
+      "add")
+        if [ $system == "no" ] ; then
+          add_group "group"
+        elif menu " Add " "" "" "Group"        "A group for users"      \
+                                "System group" "A group for a service" ; then
+          case "$CHOICE" in
+            "Group") add_group "group" ;;
+            *)       add_group "system group" -r ;;
+          esac
+        fi ;;
       *)
-        edit_group "$CHOICE" ;;
+        [ "$CHOICE" == "(none)" ] || edit_group "$CHOICE" ;;
     esac
   done
 }

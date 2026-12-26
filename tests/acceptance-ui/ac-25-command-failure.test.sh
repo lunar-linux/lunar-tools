@@ -62,7 +62,7 @@ assert_eq "$n" 1 "the first change is not undone"
 add_carol() { # add carol with command N failing
   restore_state; new_run; fail_nth "$1"
   go_users
-  step "$T_USERS" pick "[new]"
+  step "$T_USERS" add
   fill "$T_ADD" Username=carol "Full name=Carol" Password=Sekret-1 "Repeat password=Sekret-1"
   step " Groups for carol " ok
   step " Create user carol? " yes
@@ -97,7 +97,7 @@ assert_no_secret Sekret-1
 CASE="add group fails"
 restore_state; new_run; fail_nth 1
 go_groups
-step "$T_GROUPS" pick "[new]"
+step "$T_GROUPS" add
 step "$T_ADDGRP" type ops
 step " Create group ops? " yes
 step "$T_ERR" ok; err=$STEP

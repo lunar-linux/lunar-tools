@@ -3,7 +3,7 @@
 . "$(dirname "$0")/helpers.sh"
 export SHELL=/bin/sh
 go_users
-step "$T_USERS" pick "[new]"
+step "$T_USERS" add
 step "$T_ADD" cancel; form=$STEP
 leave_users
 run_luser

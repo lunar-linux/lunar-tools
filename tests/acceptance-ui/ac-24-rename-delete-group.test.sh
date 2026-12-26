@@ -84,7 +84,7 @@ cannot_delete() {
   before=$(snapshot)
   title=$(t_group "$1")
   go_groups
-  [ "${3-}" != system ] || step "$T_GROUPS" pick "[system]"
+  [ "${3-}" != system ] || step "$T_GROUPS" system
   step "$T_GROUPS" pick "$1"
   step "$title" pick Delete
   opt " Delete group $1? " yes
@@ -114,7 +114,7 @@ CASE="rename GID 0"
 begin
 before=$(snapshot)
 go_groups
-step "$T_GROUPS" pick "[system]"
+step "$T_GROUPS" system
 step "$T_GROUPS" pick root
 step " root (GID 0) " pick Rename
 opt " Rename group root " type admin
