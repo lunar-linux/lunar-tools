@@ -12,21 +12,25 @@
 ############################################################
 
 
+# Ask before running a command, then show its output. The arguments are
+# run as they are, never through a shell, so typed text can't be
+# executed. Fails if the user declines or the command fails.
 exec_command() {
-  result=`$DIALOG --title " About to execute command "   \
-                  --yesno "Do you want to execute the following command?\n\"$@\""\
-                  8 50`
-  if [ "$?" == "0" ] ; then
-    temp_create TMP_OUTPUT "command-output"
-    temp_create TMP_COMMAND "command"
-    echo -e "Output of \"$@\" :\n===============\n" > $TMP_OUTPUT
-    echo "$@" > $TMP_COMMAND
-    $SHELL $TMP_COMMAND >> $TMP_OUTPUT 2>&1
-    $DIALOG --title " Results " \
-            --textbox $TMP_OUTPUT 0 0
-    temp_destroy $TMP_OUTPUT
-    temp_destroy $TMP_COMMAND
-  fi
+  local command output ret
+
+  printf -v command '%q ' "$@"
+  $DIALOG --title " About to execute command " --cr-wrap --no-nl-expand \
+          --yesno "Do you want to execute the following command?"$'\n\n'"$command" \
+          10 70 || return 1
+
+  temp_create output "command-output" || return 1
+  printf 'Output of %s:\n===============\n\n' "$command" > "$output"
+  "$@" >> "$output" 2>&1
+  ret=$?
+  [ $ret == 0 ] || printf '\nThe command failed (exit status %s).\n' $ret >> "$output"
+  $DIALOG --title " Results " --textbox "$output" 0 0
+  temp_destroy "$output"
+  return $ret
 }
 
 
@@ -669,7 +673,7 @@ list_user_data() {
   echo -e "HOME\t $HME \tHome directory of the user"
   echo -e "SHELL\t $SHL \tThe given shell of the user"
   echo -e "SSHKEYS\t $(ssh_keys_summary "$1") \tSSH public keys allowed to log in as this user"
-  echo -e "LOCK\t $LCK \ttoggle locking status, locked means no login access"
+  echo -e "LOCK\t $LCK \ttoggle locking status, locked means no password login (SSH keys still work)"
   echo -e "FULLNAME\t $DSC1 \tFull users name"
   echo -e "ROOM\t $DSC2 \tUsers room number"
   echo -e "WORKPHONE\t $DSC3 \tUsers work phone number"
@@ -724,7 +728,7 @@ select_shell_menu() {
 	       --inputbox      ""                 \
 	       8 50`
     elif [ "$shell" == "[none]" ] ; then
-      echo "\"\""
+      echo ""
       return
     fi
     if [ -x "$shell" ] ; then
@@ -734,16 +738,16 @@ select_shell_menu() {
       $DIALOG --title  "Error setting shell "  \
               --msgbox "The shell $shell is not valid" \
               8 50
-      echo "$1"
-      return
+      return 1
     fi
   else
-    exit 1
+    return 1
   fi
 }
 
+
 set_user_password() {
-  local PASSWORD PASSWORD2 USERNAME
+  local PASSWORD PASSWORD2 USERNAME ERROR
 
   USERNAME=$1
 
@@ -752,19 +756,30 @@ set_user_password() {
     PASSWORD2=$($DIALOG --insecure --passwordbox "Set password for user '$USERNAME'\n\nVerify Password:" 0 0) || return 1
 
     if [[ "$PASSWORD" == "$PASSWORD2" ]]; then
-      passwd $USERNAME < <(printf "%s\n%s" "$PASSWORD" "$PASSWORD") &> /dev/null
+      if ! ERROR=$(printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | passwd "$USERNAME" 2>&1) ; then
+        msgbox "Could not set the password for $USERNAME.\n\n$ERROR" " Error setting password "
+        return 1
+      fi
     else
       msgbox "Passwords did not match, please enter again."
-      unset PASSWORD PASSWORD2
+      PASSWORD=""
     fi
   done
+}
 
-  R_OK=\\Z2
-  DEFAULT=O
+
+# Check a typed home directory: an absolute path that fits in /etc/passwd
+check_home_dir() {
+  if [[ "$1" != /* || "$1" == *:* ]] ; then
+    msgbox "The home directory must be a full path starting with / and can't contain a colon." \
+           " Error setting home directory "
+    return 1
+  fi
 }
 
 
 edit_user_data() {
+ local GROUP GROUPNAME ALLGROUPS
  while true ; do
   prop=`$DIALOG --title " Select a property to edit "   \
                 --ok-label      "Edit"            \
@@ -812,16 +827,12 @@ edit_user_data() {
 	     --checklist "" 0 0 0                  \
 	     $(list_groups_checked $GPS)`
     if [ $? == 0 ] ; then
+      ALLGROUPS=""
       for GROUP in $groups ; do
-        GROUP=$(echo $GROUP | sed "s: ::g")
-        GROUPNAME=$(getent group $GROUP | cut -d: -f1)
-        if [ -n "$TMP_ALLGROUPS" ] ; then
-          TMP_ALLGROUPS=$TMP_ALLGROUPS,$GROUPNAME
-        else
-          TMP_ALLGROUPS=$GROUPNAME
-        fi
+        GROUPNAME=$(getent group $(echo $GROUP | tr -d " ") | cut -d: -f1)
+        ALLGROUPS="$ALLGROUPS${ALLGROUPS:+,}$GROUPNAME"
       done
-      exec_command "usermod -G \"$TMP_ALLGROUPS\" $UNM"
+      exec_command usermod -G "$ALLGROUPS" "$UNM"
     fi
     ;;
   PASSWORD)
@@ -836,8 +847,7 @@ edit_user_data() {
 	echo ""
         set_user_password $UNM
       elif [ "$result" == "Empty" ] ; then
-        NEWSHADOWSTR=$(getent shadow $UNM | awk -F: '{print $1":x:"$3":"$4":"$5":"$6":"$7":"$8":"$9}')
-        exec_command "cp /etc/shadow /etc/shadow- && grep -v \"^$UNM:\" /etc/shadow- > /etc/shadow && echo \"$NEWSHADOWSTR\" >> /etc/shadow"
+        exec_command usermod -p x "$UNM"
       fi
     fi
     ;;
@@ -845,14 +855,14 @@ edit_user_data() {
     NEWHOMEDIR=`$DIALOG --title " Enter the home directory  "     \
                   --inputbox  "Enter the path to the new home directory for \"$UNM\"." \
 	       8 50`
-    if [ $? == 0 ] ; then
+    if [ $? == 0 ] && check_home_dir "$NEWHOMEDIR" ; then
       if [ -e "$NEWHOMEDIR" ] ; then
         result=`$DIALOG --title " Directory or file exists " \
 	      --yesno "There already exists a \"$NEWHOMEDIR\". You'll have to move files yourself or remove \"$NEWHOMEDIR\" manually. Do you want to adjust the /etc/passwd home directory setting for user \"$UNM\" to \"$NEWHOMEDIR\" now anyway?"  \
 	      12 50`
         RETVAR=$?
         if [ $RETVAR == 0 ] ; then
-          exec_command "usermod -d $NEWHOMEDIR $UNM"
+          exec_command usermod -d "$NEWHOMEDIR" "$UNM"
         fi
       else
         # offer to move entire directory
@@ -862,16 +872,13 @@ edit_user_data() {
         RETVAR=$?
         if [ $RETVAR == 0 ] ; then
           # plain mv
-          OLDHOMEDIR=$(getent passwd $UNM | cut -d: -f6)
-	  GROUPNAME=$(getent group | grep "^$UNM:" | cut -d: -f3)
-	  exec_command "mv $OLDHOMEDIR $NEWHOMEDIR"
-          exec_command "usermod -d $NEWHOMEDIR $UNM"
+          exec_command mv "$HME" "$NEWHOMEDIR" &&
+            exec_command usermod -d "$NEWHOMEDIR" "$UNM"
         elif [ $RETVAR == 1 ] ; then
           # only create the dir
- 	  GROUPNAME=$(getent group | grep "^$UNM:" | cut -d: -f1)
-	  exec_command "mkdir -p $NEWHOMEDIR"
-	  exec_command "chown $UNM:$GROUPNAME $NEWHOMEDIR"
-          exec_command "usermod -d $NEWHOMEDIR $UNM"
+          exec_command mkdir -p "$NEWHOMEDIR" &&
+            exec_command chown "$UNM:" "$NEWHOMEDIR" &&
+            exec_command usermod -d "$NEWHOMEDIR" "$UNM"
         fi
       fi
     fi
@@ -879,7 +886,7 @@ edit_user_data() {
   SHELL)
     NEWSHELL="$(select_shell_menu $SHL)"
     if [ $? == 0 ] ; then
-      exec_command "chsh -s $NEWSHELL $UNM"
+      exec_command chsh -s "$NEWSHELL" "$UNM"
     fi
     ;;
   SSHKEYS)
@@ -887,44 +894,44 @@ edit_user_data() {
     ;;
   LOCK)
     if [ "$LCK" == "locked" ] ; then
-      exec_command "passwd -u $UNM"
+      exec_command passwd -u "$UNM"
     else
-      exec_command "passwd -l $UNM"
+      exec_command passwd -l "$UNM"
     fi
     ;;
   FULLNAME)
     input=`$DIALOG --title " Enter the users full username "     \
  	        --inputbox "" 8 50 "$DSC1"`
     if [ $? == 0 ] ; then
-      exec_command "chfn -f \"$input\" $UNM"
+      exec_command chfn -f "$input" "$UNM"
     fi
     ;;
   ROOM)
     input=`$DIALOG --title " Enter the users room number "     \
  	        --inputbox "" 8 50 "$DSC2"`
     if [ $? == 0 ] ; then
-      exec_command "chfn -r \"$input\" $UNM"
+      exec_command chfn -r "$input" "$UNM"
     fi
     ;;
   WORKPHONE)
     input=`$DIALOG --title " Enter the users work phone "     \
  	        --inputbox "" 8 50 "$DSC3"`
     if [ $? == 0 ] ; then
-      exec_command "chfn -w \"$input\" $UNM"
+      exec_command chfn -w "$input" "$UNM"
     fi
     ;;
   HOMEPHONE)
     input=`$DIALOG --title " Enter the users home phone "     \
  	        --inputbox "" 8 50 "$DSC4"`
     if [ $? == 0 ] ; then
-      exec_command "chfn -h \"$input\" $UNM"
+      exec_command chfn -h "$input" "$UNM"
     fi
     ;;
   OTHER)
     input=`$DIALOG --title " Enter the users other info "     \
  	        --inputbox "" 8 50 "$DSC5"`
     if [ $? == 0 ] ; then
-      exec_command "chfn -o \"$input\" $UNM"
+      exec_command chfn -o "$input" "$UNM"
     fi
     ;;
   esac
@@ -950,13 +957,13 @@ list_users() {
 
 list_users_in_group() {
   for GSTRING in $(getent group $1) ; do
-    USERS=" $(echo $GSTRING | cut -d: -f4 | sed 's:,: :g') "
+    USERS=",$(echo $GSTRING | cut -d: -f4),"
     for USTRING in $(getent passwd | sort -k 3 -t ":" -n) ; do
       USD=$(echo $USTRING | cut -d: -f3)
       UNM=$(echo $USTRING | cut -d: -f1)
       echo " $USD "
       echo " $UNM "
-      if echo "$USERS" | grep -q $UNM ; then
+      if [[ "$USERS" == *",$UNM,"* ]] ; then
         echo "on"
       else
         echo "off"
@@ -1025,6 +1032,42 @@ edit_user_menu() {
 }
 
 
+# Delete user $1 and the files they own under directory $2, after showing
+# the list. The files go last, so nothing is lost if the user can't be
+# deleted. Names are kept NUL separated: they can contain newlines.
+del_user_and_files() {
+  local files list file failed=0
+
+  temp_create files "filelist" || return
+  if ! temp_create list "filelist" ; then
+    temp_destroy "$files"
+    return 1
+  fi
+  find "$2" \( -path /proc -o -path /sys -o -path /dev \) -prune -o \
+       -uid "$(id -u "$1")" -print0 2> /dev/null | sort -z > "$files"
+  tr '\n\0' '?\n' < "$files" > "$list"
+
+  if $DIALOG --title " Files scheduled for deletion "  \
+             --textbox "$list" 20 74                   \
+             --and-widget                              \
+             --yesno "Are you sure you want to delete these files and user $1 ?" \
+             8 50 && exec_command userdel "$1" ; then
+    while IFS= read -r -d '' file ; do
+      if [ -d "$file" ] && [ ! -L "$file" ] ; then
+        rmdir -- "$file" 2> /dev/null
+      else
+        rm -f -- "$file" 2> /dev/null
+      fi || failed=$((failed + 1))
+    done < <(LC_ALL=C sort -rz "$files")
+    if [ $failed != 0 ] ; then
+      msgbox "$failed files or directories could not be deleted. Directories that still contain other files are kept."
+    fi
+  fi
+  temp_destroy "$files"
+  temp_destroy "$list"
+}
+
+
 del_user_submenu() {
   USTRING=$(getent passwd | awk -F: "\$3==$1" )
   UNM=$(echo $USTRING | cut -d: -f1)
@@ -1041,53 +1084,17 @@ del_user_submenu() {
 	       "User" "Remove user name only but leave files owned by $UNM"`
   case "$choice" in
     Full)
-      temp_create TMP_FILELIST "filelist"
-      find / -user $UNM | sort > $TMP_FILELIST
-      result=`$DIALOG --title " Files scheduled for deletion " \
-              --textbox "$TMP_FILELIST"              \
-	      20 74                                  \
-	      --and-widget                           \
-	      --yesno "Are you sure you want to delete these files?"  \
-	      8 50`
-      if [ $? == 0 ] ; then
-        for FILE in $(cat $TMP_FILELIST | sort -r) ; do
-	  if [ -d "$FILE" ] ; then
-	    rmdir $FILE
-	  else
-	    rm $FILE
-	  fi
-	done
-	exec_command "userdel $UNM"
-      fi
-      temp_destroy $TMP_FILELIST
+      del_user_and_files "$UNM" /
       ;;
     Home-owned)
-      temp_create TMP_FILELIST "filelist"
-      find $HME -user $UNM | sort > $TMP_FILELIST
-      result=`$DIALOG --title " Files scheduled for deletion " \
-              --textbox "$TMP_FILELIST"              \
-	      20 74                                  \
-	      --and-widget                           \
-	      --yesno "Are you sure you want to delete these files and user $UNM ?"  \
-	      8 50`
-      if [ $? == 0 ] ; then
-        for FILE in $(cat $TMP_FILELIST | sort -r) ; do
-	  if [ -d "$FILE" ] ; then
-	    rmdir $FILE
-	  else
-	    rm $FILE
-	  fi
-	done
-        exec_command "userdel $UNM"
-      fi
-      temp_destroy $TMP_FILELIST
+      del_user_and_files "$UNM" "$HME"
       ;;
     Home-full)
       result=`$DIALOG --title " Deleting user $UNM " \
              --yesno "Are you sure you want to delete $UNM ?" \
 	     8 50`
       if [ $? == 0 ] ; then
-        exec_command "userdel -r $UNM"
+        exec_command userdel -r "$UNM"
       fi
       ;;
     User)
@@ -1095,7 +1102,7 @@ del_user_submenu() {
              --yesno "Are you sure you want to delete $UNM ?" \
 	     8 50`
       if [ $? == 0 ] ; then
-        exec_command "userdel $UNM"
+        exec_command userdel "$UNM"
       fi
       ;;
   esac
@@ -1122,6 +1129,8 @@ del_user_menu() {
 
 
 add_user_menu() {
+  local HOMEARGS GROUPARGS USERARGS
+
   priv=`$DIALOG --title " Normal user ID for user ? " \
         --menu "Please note that the default shell for normal uid is /bin/bash, and empty for privilidged uids."                                  \
   	    0 0 0                                      \
@@ -1139,7 +1148,7 @@ add_user_menu() {
     return
   fi
   if [ -n "$user" ] ; then
-    if getent passwd $user > /dev/null ; then
+    if getent passwd "$user" > /dev/null ; then
       $DIALOG --title " Error adding user "  \
         --msgbox "User $user already exists" \
 	    8 50
@@ -1161,7 +1170,7 @@ add_user_menu() {
 	    if [ $? != 0 ] ; then
 	      return
 	    fi
-	    if getent group $group > /dev/null ; then
+	    if getent group "$group" > /dev/null ; then
           $DIALOG --title " Warning "  \
 	        --msgbox "Group $group already exists. The user will be added to group \"$group\"!" \
 		    8 50
@@ -1182,9 +1191,9 @@ add_user_menu() {
 	      return
 	    fi
 	    if [ "$create" = "C" ] ; then
-	      TMP_CREATE="-d /home/$user -m -k /etc/skel -g $group"
+	      HOMEARGS=(-d "/home/$user" -m -k /etc/skel)
 	    elif [ "$create" = "O" ] ; then
-	      TMP_CREATE="-d /home/$user -m -g $group"
+	      HOMEARGS=(-d "/home/$user" -m)
 	    elif [ "$create" = "S" ] ; then
           homedir=`$DIALOG --title " Enter the home directory  "     \
                    --inputbox  "Enter the path to the home directory for \"$user\". You will have to create it and set permissions yourself." \
@@ -1192,7 +1201,8 @@ add_user_menu() {
 	      if [ $? != 0 ] ; then
 	        return
 	      fi
-	      TMP_CREATE="-d $homedir"
+	      check_home_dir "$homedir" || return
+	      HOMEARGS=(-d "$homedir")
         fi
         if [ "$priv" == "Privilidged" ] ; then
           # allocate a gid
@@ -1207,11 +1217,7 @@ add_user_menu() {
 		      8 50
 	        return 1
 	      else
-	        if getent group $group > /dev/null ; then
-	          TMP_GROUPID="-g $group"
-	        else
-	          TMP_GROUPID="-g $N"
-	        fi
+	        GROUPARGS=(-g "$N")
 	      fi
 	      # allocate a uid
 	      for (( N=0  ; N<100  ; N++ )) ; do
@@ -1225,22 +1231,18 @@ add_user_menu() {
 		      8 50
 	        return 1
 	      else
-	        TMP_USERID="-u $N"
+	        USERARGS=(-u "$N")
 	      fi
 	    else
-	      if getent group $group > /dev/null ; then
-	        TMP_GROUPID="-g $group"
-	      else
-	        TMP_GROUPID=""
-	      fi
-	      TMP_USERID="-s /bin/bash"
+	      GROUPARGS=()
+	      USERARGS=(-s /bin/bash)
 	    fi
 	    # this is where we actually perform the task:
-	    if ! getent group $group > /dev/null ; then
-          exec_command "groupadd $group $TMP_GROUPID"
+	    if ! getent group "$group" > /dev/null ; then
+          exec_command groupadd "${GROUPARGS[@]}" "$group" || return
 	    fi
-	    exec_command "useradd $user $TMP_USERID $TMP_GROUPID $TMP_CREATE"
-        edit_user_data $(getent passwd $user | cut -d: -f3)
+	    exec_command useradd "${USERARGS[@]}" -g "$group" "${HOMEARGS[@]}" "$user" || return
+        edit_user_data $(getent passwd "$user" | cut -d: -f3)
       else
         $DIALOG --title " Error adding user "  \
 	            --msgbox "Group name must not be empty!" \
@@ -1256,6 +1258,8 @@ add_user_menu() {
 
 
 add_group_menu() {
+  local GROUPARGS=()
+
   priv=`$DIALOG --title " Normal group ID for group ? " \
                 --menu ""                               \
   	        0 0 0                                   \
@@ -1273,7 +1277,7 @@ add_group_menu() {
     return
   fi
   if [ -n "$group" ] ; then
-    if getent group $group > /dev/null ; then
+    if getent group "$group" > /dev/null ; then
       $DIALOG --title " Error adding group "  \
               --msgbox "Group $group already exists" \
 	      8 50
@@ -1291,10 +1295,10 @@ add_group_menu() {
 	          8 50
 	  return 1
 	else
-	  TMP_GROUPID="-g $N"
+	  GROUPARGS=(-g "$N")
 	fi
       fi
-      exec_command "groupadd $TMP_GROUPID $group"
+      exec_command groupadd "${GROUPARGS[@]}" "$group"
     fi
   fi
 }
@@ -1313,32 +1317,26 @@ del_group_menu() {
   group=$(echo $group | tr -d " ")
   if [ -n "$group" ] ; then
     GROUPNAME=$(getent group $group | cut -d: -f1)
-    exec_command "groupdel $GROUPNAME"
+    exec_command groupdel "$GROUPNAME"
   fi
  done
 }
 
 
 edit_group_data() {
-  result=`$DIALOG --title " Add or Remove users " \
-                  --separate-output               \
-                  --checklist "" 0 0 0            \
-		  $(list_users_in_group $1)`
+  local result N UNM UNML=""
+
+  result=$($DIALOG --title " Add or Remove users " \
+                   --separate-output               \
+                   --checklist "" 0 0 0            \
+                   $(list_users_in_group $1)) || return
   for N in $result ; do
-    N=$(echo $N | sed "s: ::g")
-    UNM=$(getent passwd `echo $N | sed 's: ::g'` | cut -d: -f1);
+    UNM=$(getent passwd $(echo $N | tr -d " ") | cut -d: -f1)
     if [ -n "$UNM" ] ; then
-      UNM=$(getent passwd `echo $N | sed 's: ::g'` | cut -d: -f1);
-      if [ -n "$UNML" ] ; then
-        UNML=$UNML,$UNM
-      else
-        UNML=$UNM
-      fi
+      UNML="$UNML${UNML:+,}$UNM"
     fi
   done
-  GNM=$(getent group $1 | cut -d: -f1)
-  NEWGROUPSTR=$(getent group $1 | UNML="$UNML" awk -F: '{print $1":"$2":"$3":"ENVIRON["UNML"]}')
-  exec_command "cp /etc/group /etc/group- && grep -v \"^$GNM:\" /etc/group- > /etc/group && echo \"$NEWGROUPSTR\" >> /etc/group"
+  exec_command gpasswd -M "$UNML" "$(getent group $1 | cut -d: -f1)"
 }
 
 
