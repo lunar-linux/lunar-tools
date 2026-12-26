@@ -180,7 +180,81 @@ is "home: bob"       "/home/alice is owned by bob. $FIX" "$(home bob 00755)"
 is "home: both"      "/home/alice is owned by bob. /home/alice is writable by group or others (0777). $FIX" "$(home bob 00777)"
 home alice 00755
 
-#### NEXT ####
+##### saving
+
+# try ARGUMENTS...: print the return code and message of a change
+try() {
+  local rc
+  KEY_ERROR=""
+  ssh_keys_change "$@"
+  rc=$?
+  echo "$rc $KEY_ERROR"
+}
+# has NAME CONTENT: the file has exactly this content and correct permissions
+has() {
+  is "$1: content" "$(printf "$2" | od -c)" "$(od -c < $FILE)"
+  is "$1: modes" "700 alice:alice 600 alice:alice" "$(stat -c '%a %U:%G' $DIR $FILE | paste -sd' ')"
+  is "$1: no leftovers" "authorized_keys" "$(ls -A $DIR)"
+}
+
+rm -rf $DIR           ; is "add: no .ssh" "0 " "$(try add "$ED1 a")" ; has "add: no .ssh" "$ED1 a\n"
+reset                 ; is "add: no file" "0 " "$(try add "  $ED1 a ")" ; has "add: no file" "$ED1 a\n"
+reset ""              ; try add "$ED1" > /dev/null ; has "add: empty file" "$ED1\n"
+reset "# c\n\n$ED1 a" ; try add "$ED2 b" > /dev/null ; has "add: no final newline" "# c\n\n$ED1 a\n$ED2 b\n"
+reset "$ED1 a "       ; try add "$ED2 b" > /dev/null ; has "add: final space" "$ED1 a \n$ED2 b\n"
+reset '#a\0b\r\n'     ; try add "$ED2 b" > /dev/null ; has "add: odd bytes" "#a\0b\r\n$ED2 b\n"
+
+THREE="$ED1 a\n# n\r\n$ED2 b\n$RSA1 c"
+EC1=$(key ec256)
+reset "$THREE" ; is "replace: first" "0 " "$(try replace "$EC1 x" 1 "$ED1 a")" ; has "replace: first" "$EC1 x\n# n\r\n$ED2 b\n$RSA1 c"
+reset "$THREE" ; try replace "$EC1 x" 3 "$ED2 b" > /dev/null ; has "replace: middle" "$ED1 a\n# n\r\n$EC1 x\n$RSA1 c"
+reset "$THREE" ; try replace "$EC1 x" 4 "$RSA1 c" > /dev/null ; has "replace: last" "$ED1 a\n# n\r\n$ED2 b\n$EC1 x\n"
+reset "$THREE" ; is "delete: first" "0 " "$(try delete "" 1 "$ED1 a")" ; has "delete: first" "# n\r\n$ED2 b\n$RSA1 c"
+reset "$THREE" ; try delete "" 3 "$ED2 b" > /dev/null ; has "delete: middle" "$ED1 a\n# n\r\n$RSA1 c"
+reset "$THREE" ; try delete "" 4 "$RSA1 c" > /dev/null ; has "delete: last" "$ED1 a\n# n\r\n$ED2 b\n"
+reset "$ED1 a\n" ; try delete "" 1 "$ED1 a" > /dev/null ; has "delete: only" ""
+
+CHANGED="2 The file has changed, please try again."
+reset "$THREE"
+is "changed: replace" "$CHANGED" "$(try replace "$EC1 x" 1 "$ED2 b")"
+is "changed: delete"  "$CHANGED" "$(try delete "" 1 "$ED1 other")"
+is "changed: shorter" "$CHANGED" "$(try delete "" 9 "$ED1 a")"
+is "invalid add"      "1 No key entered." "$(try add " ")"
+is "invalid replace"  "1 Not a valid SSH public key." "$(try replace "x" 1 "$ED1 a")"
+DUP="1 This key is already in the list"
+is "dup: add"         "$DUP (a)." "$(try add "no-pty $ED1 new")"
+is "dup: replace"     "$DUP (a)." "$(try replace "$ED1 x" 3 "$ED2 b")"
+has "refused" "$THREE"
+reset "$RSA1\n"       ; is "dup: no comment" "$DUP (no comment)." "$(try add "$RSA1 x")"
+reset "$ED1 a\n$ED1 b\n" ; is "dup: existing pair" "0 " "$(try replace "$ED1 c" 2 "$ED1 b")"
+has "dup: existing pair" "$ED1 a\n$ED1 c\n"
+
+reset "$ED1 a\n" ; chown root:root $DIR $FILE ; chmod 2755 $DIR ; chmod 0644 $FILE
+is "repair" "0 " "$(try add "$ED2 b")" ; has "repair" "$ED1 a\n$ED2 b\n"
+
+groupadd staff2 ; usermod -g staff2 alice ; ssh_keys_user alice
+try delete "" 1 "$ED1 a" > /dev/null
+is "primary group" "staff2 staff2" "$(stat -c %G $DIR $FILE | paste -sd' ')"
+usermod -g alice alice ; ssh_keys_user alice
+
+# The write itself runs as the user: with the checks out of the way, as after a
+# swap that wins the race, root-owned targets stay out of reach
+mkdir -m 0755 /etc/rootdir ; echo secret > /etc/rootdir/authorized_keys
+rm -rf $DIR ; ln -s /etc/rootdir $DIR ; echo evil > /tmp/evil
+( ssh_keys_path_check() { : ; } ; ssh_keys_save /tmp/evil )
+is "race: target content" "secret" "$(cat /etc/rootdir/authorized_keys)"
+is "race: target owner" "root:root 755 root:root 644" "$(stat -c '%U:%G %a' /etc/rootdir /etc/rootdir/authorized_keys | paste -sd' ')"
+
+SK_BACKUP=$(getent passwd alice | cut -d: -f6)
+install -d -o alice -g alice /small/alice ; usermod -d /small/alice alice ; ssh_keys_user alice
+is "full: setup" "0 " "$(try add "$ED1 a")"
+dd if=/dev/zero of=/small/fill bs=1k 2> /dev/null
+is "full: error" "2 Could not save the SSH keys for alice:" "$(try add "$RSA1 b" | head -n 1)"
+is "full: reason" "1" "$(try add "$RSA1 b" | grep -c 'No space left on device')"
+is "full: content" "$ED1 a" "$(cat /small/alice/.ssh/authorized_keys)"
+is "full: no leftovers" "authorized_keys" "$(ls -A /small/alice/.ssh)"
+usermod -d "$SK_BACKUP" alice
+is "no temp files" "" "$(ls /tmp | grep '^lunar')"
 
 echo "$((COUNT - FAILED)) of $COUNT passed"
 [ $FAILED -eq 0 ]

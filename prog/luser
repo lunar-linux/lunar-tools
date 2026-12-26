@@ -295,6 +295,151 @@ ssh_keys_home_warning() {
 }
 
 
+# Replace authorized_keys with the content of file $1 and set the owner and
+# modes sshd wants.
+#
+# luser runs as root in a directory the user controls. Writing, chmod and
+# rename are therefore done with the user's own privileges: if they swap a
+# path after our check, they only reach what they could change anyway. Root
+# never opens, chmods or chowns authorized_keys itself, a file with the wrong
+# owner is simply replaced. chroot is used to switch user because runuser
+# only exists when util-linux is built with PAM.
+ssh_keys_save() {
+  local error
+
+  ssh_keys_path_check || return 1
+  error=$(
+    exec 2>&1
+    export LC_ALL=C
+    if [ ! -d "$SK_DIR" ] ; then
+      mkdir -m 0700 -- "$SK_DIR" || exit 1
+    fi
+    if [ "$(stat -c %u:%g -- "$SK_DIR")" != "$SK_UID:$SK_GID" ] ; then
+      chown -h -- "$SK_UID:$SK_GID" "$SK_DIR" || exit 1
+    fi
+    chroot --userspec="$SK_USER" / /bin/sh -c '
+      umask 077
+      # Five digits, or chmod keeps a setgid bit
+      chmod 00700 -- "$1/.ssh" && cd -- "$1/.ssh" || exit 1
+      tmp=$(mktemp .authorized_keys.XXXXXX) || exit 1
+      cat > "$tmp" && chmod 0600 "$tmp" && mv -fT "$tmp" authorized_keys && exit 0
+      rm -f "$tmp"
+      exit 1
+    ' sh "$SK_HOME" < "$1"
+  ) && return 0
+  KEY_ERROR="Could not save the SSH keys for $SK_USER:"$'\n'"$error"
+  return 1
+}
+
+
+# Succeed if the parsed key is in file $1 on a line other than number $2
+ssh_keys_find_duplicate() {
+  local type="$KEY_TYPE" blob="$KEY_BLOB" n
+
+  ssh_keys_list "$1"
+  for (( n=0 ; n<${#KEY_LINES[@]} ; n++ )) ; do
+    [ "${KEY_LINENO[n]}" == "$2" ] && continue
+    ssh_key_parse "${KEY_LINES[n]}" || continue
+    if [ "$KEY_TYPE" == "$type" ] && [ "$KEY_BLOB" == "$blob" ] ; then
+      if [ -n "$KEY_COMMENT" ] ; then
+        KEY_ERROR="This key is already in the list ($KEY_COMMENT)."
+      else
+        KEY_ERROR="This key is already in the list (no comment)."
+      fi
+      return 0
+    fi
+  done
+  return 1
+}
+
+
+# Print file $1 with line number $2 replaced by $3, or removed without $3
+ssh_keys_splice() {
+  head -n $(($2 - 1)) "$1" &&
+  if [ $# -gt 2 ] ; then
+    printf '%s\n' "$3"
+  fi &&
+  tail -n +$(($2 + 1)) "$1"
+}
+
+
+# Change the keys of the user selected with ssh_keys_user:
+#
+#   ssh_keys_change add     LINE
+#   ssh_keys_change replace LINE NUMBER ORIGINAL
+#   ssh_keys_change delete  ""   NUMBER ORIGINAL
+#
+# NUMBER and ORIGINAL are the line number and text the change is based on.
+# Returns 1 if LINE is not acceptable and 2 if the change can not be saved.
+ssh_keys_change() {
+  local old new ret
+
+  temp_create old "sshkeys" || return 2
+  if ! temp_create new "sshkeys" ; then
+    temp_destroy "$old"
+    return 2
+  fi
+  ssh_keys_do_change "$old" "$new" "$@"
+  ret=$?
+  temp_destroy "$old"
+  temp_destroy "$new"
+  return $ret
+}
+
+
+ssh_keys_do_change() {
+  local old="$1" new="$2" action="$3" line number="$5" original="$6"
+  local type blob all
+
+  if [ "$action" != "delete" ] ; then
+    ssh_key_check "$4" || return 1
+    line="$KEY_TRIMMED"
+    type="$KEY_TYPE"
+    blob="$KEY_BLOB"
+  fi
+
+  ssh_keys_path_check && ssh_keys_read "$old" || return 2
+
+  if [ "$action" != "add" ] ; then
+    mapfile -t all < "$old"
+    if [ "$number" -gt "${#all[@]}" ] || [ "${all[number - 1]}" != "$original" ] ; then
+      KEY_ERROR="The file has changed, please try again."
+      return 2
+    fi
+  fi
+
+  if [ "$action" != "delete" ] ; then
+    # Changing the comment or options of a key that is already there twice is fine
+    ssh_key_parse "$original"
+    if [ "$KEY_TYPE" != "$type" ] || [ "$KEY_BLOB" != "$blob" ] ; then
+      KEY_TYPE="$type"
+      KEY_BLOB="$blob"
+      ssh_keys_find_duplicate "$old" "$number" && return 1
+    fi
+  fi
+
+  case "$action" in
+    add)
+      {
+        cat "$old" &&
+        if [ -s "$old" ] && [ "$(tail -c 1 "$old" | wc -l)" -eq 0 ] ; then
+          echo
+        fi &&
+        printf '%s\n' "$line"
+      } > "$new" ;;
+    replace)
+      ssh_keys_splice "$old" "$number" "$line" > "$new" ;;
+    delete)
+      ssh_keys_splice "$old" "$number" > "$new" ;;
+  esac
+  if [ $? != 0 ] ; then
+    KEY_ERROR="Could not save the SSH keys for $SK_USER."
+    return 2
+  fi
+  ssh_keys_save "$new" || return 2
+}
+
+
 list_user_data() {
   NAME=$(echo $1)
   USTRING=$(getent passwd $1)
