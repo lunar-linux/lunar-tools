@@ -448,37 +448,62 @@ ssh_keys_do_change() {
 }
 
 
-# Ask for a key line with title $1, starting with the text $2. Sets KEY_INPUT,
-# and KEY_EXTRA if more text was pasted after the first line.
-ssh_key_input() {
-  local ret chunk extra=""
+# Discard input that is still pending on the terminal, or it would be taken as
+# key presses by the next dialog. Sets KEY_EXTRA if there was any text.
+ssh_key_drain() {
+  local chunk extra=""
 
-  # The -- keeps a line that starts with -- from being taken as an option
-  KEY_INPUT=$($DIALOG --title "$1" --max-input 16384 \
-                      --inputbox "Paste one public key line." 10 76 -- "$2")
-  ret=$?
-  if [ $ret -gt 128 ] && [ $ret -ne 255 ] ; then
-    # dialog 1.3 crashes when about 2700 or more characters are entered in an
-    # inputbox. A form can handle them, continue there with what we got.
-    [ -t 0 ] && stty sane
-    KEY_INPUT=$($DIALOG --title "$1" --max-input 16384 \
-                        --form "Paste one public key line." 10 76 1 \
-                        "" 1 1 "${KEY_INPUT:-$2}" 1 1 70 16384)
-    ret=$?
-  fi
-
-  # Only the first line of a multi-line paste is used. Discard the rest, or it
-  # would be taken as key presses by the next dialog.
-  if [ -t 0 ] ; then
-    while read -r -s -t 0.1 -n 1000 chunk ; do
-      extra="$extra$chunk"
-    done
-    extra="$extra$chunk"
-  fi
   KEY_EXTRA=""
+  [ -t 0 ] || return 0
+  # A read that times out still returns what it got, so this only ends when
+  # nothing at all arrives for a while
+  while read -r -s -t 0.2 -n 1000 chunk || [ -n "$chunk" ] ; do
+    extra="$extra$chunk"
+  done
   if [[ "$extra" == *[![:space:]]* ]] ; then
     KEY_EXTRA="yes"
   fi
+}
+
+
+# Ask for a key line with title $1, starting with the text $2. Sets KEY_INPUT,
+# and KEY_EXTRA if more text was pasted after the first line.
+#
+# The inputbox of dialog 1.3 crashes when about 2700 or more characters are
+# entered, sometimes while a paste is still coming in. A form can handle them,
+# so use that for long lines and, by setting KEY_USE_FORM, from the moment the
+# inputbox has crashed.
+ssh_key_input() {
+  local ret text="$2" prompt="Paste one public key line."
+
+  if [ ${#text} -gt 2000 ] ; then
+    KEY_USE_FORM="yes"
+  fi
+  if [ -z "$KEY_USE_FORM" ] ; then
+    # The -- keeps a line that starts with -- from being taken as an option
+    KEY_INPUT=$($DIALOG --title "$1" --max-input 16384 \
+                        --inputbox "$prompt" 10 76 -- "$text")
+    ret=$?
+    if [ $ret -gt 128 ] && [ $ret -ne 255 ] ; then
+      [ -t 0 ] && stty sane
+      ssh_key_drain
+      if [ -n "$KEY_INPUT" ] ; then
+        text="$KEY_INPUT"
+        prompt="This is a long line. Check it and select OK again."
+      else
+        prompt="This is a long line. Please paste it again."
+      fi
+      KEY_USE_FORM="yes"
+    fi
+  fi
+  if [ -n "$KEY_USE_FORM" ] ; then
+    KEY_INPUT=$($DIALOG --title "$1" --max-input 16384 \
+                        --form "$prompt" 10 76 1 "" 1 1 "$text" 1 1 70 16384)
+    ret=$?
+  fi
+
+  # Only the first line of a multi-line paste is used
+  ssh_key_drain
   return $ret
 }
 
@@ -496,6 +521,7 @@ edit_ssh_key_line() {
   fi
 
   text="$original"
+  KEY_USE_FORM=""
   while ssh_key_input "$title" "$text" ; do
     text="$KEY_INPUT"
     if [ $# -eq 0 ] ; then
