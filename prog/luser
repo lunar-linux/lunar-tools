@@ -985,7 +985,8 @@ form() {
     shift 3
   done
   output=$(DIALOGRC=<(form_settings) \
-           $DIALOG --title "$title" --insecure --cancel-label "Back" \
+           $DIALOG --title "$title" --insecure \
+                   --ok-label "${FORM_OK:-OK}" --cancel-label "Back" \
                    --mixedform "$text" 0 0 0 "${args[@]}") || return
   mapfile -t FIELDS <<< "$output"
   # Remove the space dialog_escape may have added
@@ -1477,7 +1478,7 @@ add_user() {
   local makehome="yes" makegroup="yes" sudo="no" groups=()
 
   while true ; do
-    form " Add a user " "Leave the passwords blank to allow only SSH keys." \
+    FORM_OK="Next" form " Add a user " "Leave the passwords blank to allow only SSH keys." \
          "Username"        "$name"     0 \
          "Full name"       "$fullname" 0 \
          "Shell"           "$shell"    0 \

@@ -16,6 +16,7 @@ run_luser
 
 assert_eq "$(dlg $list extra-label)" Add "button to add a user"
 assert_fields $form Username "Full name" Shell Password "Repeat password"
+assert_eq "$(dlg $form ok-label)" Next "OK button of the form"
 assert_field $form Username ""
 assert_field $form "Full name" ""
 assert_field $form Shell /bin/bash

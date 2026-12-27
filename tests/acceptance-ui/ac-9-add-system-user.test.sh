@@ -29,6 +29,7 @@ check_new() { # check_new NAME
 CASE="blank home"
 add svc1 ""
 assert_fields $form Username "Full name" "Home directory" Shell
+assert_eq "$(dlg $form ok-label)" OK "OK button of the form"
 assert_field $form Username ""
 assert_field $form "Full name" ""
 assert_field $form "Home directory" ""
