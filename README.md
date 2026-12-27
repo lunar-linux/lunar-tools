@@ -46,14 +46,11 @@ cd tools/llint && go vet ./...     # static analysis
 The tests for `luser` need Docker, since they create real users and check file ownership in a container:
 
 ```bash
-bash tests/acceptance/run.sh tests/luser-sshkeys.sh                     # SSH key unit tests
-bash tests/acceptance/run.sh tests/luser-accounts.sh                    # user and group tests
-bash tests/acceptance/run.sh tests/luser-forms.sh                       # keys in the real dialog forms
-bash tests/acceptance/run.sh tests/luser-lists.sh                       # lists in the real dialog
-ls tests/acceptance*/ac-*.test.sh | xargs -P 4 -n 1 bash tests/acceptance/run.sh   # acceptance tests
+bash tests/acceptance/run.sh                          # all tests, four files at a time
+bash tests/acceptance/run.sh tests/luser-accounts.sh  # only the files you name
 ```
 
-They are not part of the release workflow, so run them locally after changing `luser`.
+Each file gets a fresh container. Set `JOBS` to run more or fewer at the same time. The tests are not part of the release workflow, so run them locally after changing `luser`.
 
 ### Installing
 
