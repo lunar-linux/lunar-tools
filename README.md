@@ -12,7 +12,7 @@ A collection of system administration tools for [Lunar Linux](https://lunar-linu
 - **lnet** -- Network configuration. Ncurses frontend for managing network devices, gateways, routing, hostname, and DNS.
 - **lservices** -- Startup services. Ncurses interface to start, stop, enable, and disable startup services.
 - **ltime** -- Timezone management. Change timezone and GMT/localtime settings.
-- **luser** -- User administration. Ncurses interface to add, change, disable and delete users and groups, and to manage the SSH keys in a user's `~/.ssh/authorized_keys`.
+- **luser** -- User administration. Ncurses interface to add, change, disable and delete users and groups, to give users access to `sudo`, and to manage the SSH keys in a user's `~/.ssh/authorized_keys`.
 - **installkernel** -- Kernel installation. Install kernels and modules from a kernel source tree with bootloader updates.
 - **run-parts** -- Run all scripts in a directory.
 

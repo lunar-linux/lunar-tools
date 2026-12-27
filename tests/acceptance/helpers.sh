@@ -196,14 +196,14 @@ if hook:
     if r.returncode != 0:
         broken('hook failed: %s' % r.stderr.decode(errors='replace'))
 
-if action in ('add', 'system'):
-    button = {'add': '--extra-button', 'system': '--help-button'}[action]
+if action in ('add', 'create', 'system'):
+    button = {'add': '--extra-button', 'create': '--extra-button', 'system': '--help-button'}[action]
     if button not in opts or not items:
         broken('no %s button in %s' % (action, describe()))
     tags = [it[0] for it in items]
     tag = opts.get('--default-item', '')
     sys.stdout.write(('HELP ' if action == 'system' else '') + (tag if tag in tags else tags[0]))
-    sys.exit(3 if action == 'add' else 2)
+    sys.exit(2 if action == 'system' else 3)
 if action == 'pick':
     for it in items:
         if it[0].strip(' ') == value.strip(' '):

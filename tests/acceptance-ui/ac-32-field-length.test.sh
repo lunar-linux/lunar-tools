@@ -33,7 +33,7 @@ assert_limits() { # assert_limits STEP LABEL...
   for l in "$@"; do want+="$l"$'\t'255$'\n'; done
   assert_eq "$(limits "$at")" "${want%$'\n'}" "most characters per field (step $at)"
 }
-ADD=(Username "Full name" "Home directory" Shell Password "Repeat password")
+ADD=(Username "Full name" Shell Password "Repeat password")
 
 CASE="add a user, and reopened after a mistake"
 go_users

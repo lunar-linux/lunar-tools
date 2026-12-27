@@ -82,6 +82,20 @@ is "users: Add asks" "yes" "$(grep -q 'System user' /tmp/work/screen && echo yes
 press Enter "Repeat password"
 is "users: Add opens the form" "yes" "$(grep -q 'Repeat password' /tmp/work/screen && echo yes)"
 
+# The settings of a new user: Enter changes a row, Tab Enter creates
+tmux send-keys z o e Enter ; waitfor "New user zoe"
+is "settings: home" "yes" "$(grep -q 'create /home/zoe' /tmp/work/screen && echo yes)"
+press Enter "don't create"
+is "settings: Enter changes a row" "yes" "$(grep -q "don't create" /tmp/work/screen && echo yes)"
+press Down Down Enter "Groups for zoe"
+is "settings: groups open" "yes" "$(grep -q 'Groups for zoe' /tmp/work/screen && echo yes)"
+press Escape "New user zoe"
+press Down Enter "yes, with password"
+is "settings: sudo" "yes" "$(grep -q 'yes, with password' /tmp/work/screen && echo yes)"
+cp /tmp/work/screen /tmp/work/settings
+press Tab Enter "Create user zoe?"
+is "settings: Create shows the summary" "yes" "$(grep -q 'useradd -M -U' /tmp/work/screen && echo yes)"
+
 # A long name takes room from the last column
 useradd -m -c "Bob Long" abcdefghijklmnopqrstuvwxy
 for w in 80 100 ; do

@@ -36,8 +36,8 @@ new_run
 T_PROPS=" carol (UID $(($(id -u locked) + 1)), group carol) "
 step "$T_MAIN" pick "Users"
 step "$T_USERS" add
-step " Add a user " typed $'carol\n\n\n/bin/bash\n\n'
-step " Groups for carol " typed ""
+step " Add a user " typed $'carol\n\n/bin/bash\n\n'
+step " New user carol " create
 step " Create user carol? " yes
 ssh_add_steps carol
 props=$((STEP - 3))

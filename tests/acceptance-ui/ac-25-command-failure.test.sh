@@ -64,7 +64,7 @@ add_carol() { # add carol with command N failing
   go_users
   step "$T_USERS" add
   fill "$T_ADD" Username=carol "Full name=Carol" Password=Sekret-1 "Repeat password=Sekret-1"
-  step " Groups for carol " ok
+  step " New user carol " create
   step " Create user carol? " yes
   step "$T_ERR" ok; err=$STEP
 }

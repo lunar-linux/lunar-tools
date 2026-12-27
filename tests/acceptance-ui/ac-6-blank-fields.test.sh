@@ -2,7 +2,7 @@
 # AC-6: Blank fields when adding
 . "$(dirname "$0")/helpers.sh"
 save_state
-FULL=(Username=carol "Full name=Carol White" "Home directory=" Shell=/bin/bash
+FULL=(Username=carol "Full name=Carol White" Shell=/bin/bash
       Password=Sekret-1 "Repeat password=Sekret-1")
 
 # rejected CASE MESSAGE Field=value...
@@ -34,7 +34,8 @@ created() {
   go_users
   step "$T_USERS" add
   fill "$T_ADD" "${FULL[@]}" "$@"
-  step " Groups for carol " check "$tick"
+  new_groups carol "$tick"
+  step " New user carol " create
   step " Create user carol? " yes; summary=$STEP
   step " carol (UID 1002, group carol) " cancel
   leave_users
@@ -47,11 +48,6 @@ rejected "shell blank" "The shell can't be empty." Shell=
 
 created "full name blank" "+audio" "Full name="
 assert_eq "$(pw carol 5 | tr -d ,)" "" "no full name"
-
-created "home blank" "+audio" "Home directory="
-assert_eq "$(pw carol 6)" /home/carol "home"
-[ -d /home/carol ] || fail "/home/carol not created"
-assert_line $summary 'useradd -m -U -c Carol\ White -s /bin/bash -G audio carol'
 
 created "both passwords blank" "+audio" Password= "Repeat password="
 assert_line $summary 'Password: none, only SSH keys can log in'

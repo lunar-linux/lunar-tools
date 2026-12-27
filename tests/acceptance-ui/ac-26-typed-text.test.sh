@@ -150,25 +150,22 @@ notrun
 printf '%s\n' "$KEY" | cmp -s - /home/alice/.ssh/authorized_keys \
   || fail "key not stored as typed: $(cat /home/alice/.ssh/authorized_keys 2>&1)"
 
-CASE="add form: full name, home, password"
+CASE="add form: full name, password"
 begin
-HOME_TYPED='/srv/h"o'\''m $(touch /tmp/ran);\e'
 go_users
 step "$T_USERS" add
-fill "$T_ADD" Username=carol "Full name=$V" "Home directory=$HOME_TYPED" \
+fill "$T_ADD" Username=carol "Full name=$V" \
   "Password=$P" "Repeat password=$P"
-step " Groups for carol " ok
+step " New user carol " create
 step " Create user carol? " yes
 step " carol (UID 1002, group carol) " cancel; screen=$STEP
 leave_users
 run_luser
 notrun
 assert_eq "$(pw carol 5 | cut -d, -f1)" "$V" "full name stored as typed"
-assert_eq "$(pw carol 6)" "$HOME_TYPED" "home stored as typed"
-[ -d "$HOME_TYPED" ] || fail "home not created under the typed name"
 assert_password carol "$P"
 assert_no_secret "$P"
-assert_row $screen Details "$V, $HOME_TYPED"
+assert_row $screen Details "$V, /home/carol"
 
 CASE="details: full name and home"
 begin

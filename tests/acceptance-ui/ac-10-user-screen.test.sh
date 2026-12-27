@@ -7,7 +7,7 @@ usermod -c "Alice Smith" -G wheel,audio alice
 set_password alice Old-pass1
 put_keys alice "$(genkey a1)" "$(genkey a2)"
 T=" alice (UID 1000, group alice) "
-ROWS=(Details Password Shell Groups "Primary group" "SSH keys" Login "Other info" Delete)
+ROWS=(Details Password Shell Groups "Primary group" "SSH keys" Login Sudo "Other info" Delete)
 
 go_users
 step "$T_USERS" pick alice
@@ -30,6 +30,7 @@ assert_row $first Groups "audio, wheel"
 assert_row $first "Primary group" "alice"
 assert_row $first "SSH keys" "2 keys"
 assert_row $first Login "enabled"
+assert_row $first Sudo "no"
 assert_row $first "Other info" "room and phone numbers"
 assert_row $first Delete ""
 

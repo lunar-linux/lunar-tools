@@ -51,7 +51,7 @@ restore_state; new_run
 go_users
 step "$T_USERS" add
 fill "$T_ADD" Username=carol Shell=/opt/mysh
-step " Groups for carol " ok
+step " New user carol " create
 step " Create user carol? " yes
 step " carol (UID 1002, group carol) " cancel
 leave_users

@@ -868,6 +868,7 @@ valid_name() {
 }
 
 
+# check_username NAME [shared]: with "shared", a group may have the same name
 check_username() {
   if [ -z "$1" ] ; then
     ERROR="The username can't be empty."
@@ -875,7 +876,7 @@ check_username() {
     ERROR="Not a valid username. Use at most 32 lowercase letters, digits, - and _, starting with a letter or _."
   elif getent passwd "$1" > /dev/null ; then
     ERROR="User $1 already exists."
-  elif getent group "$1" > /dev/null ; then
+  elif [ "$2" != "shared" ] && getent group "$1" > /dev/null ; then
     ERROR="A group named $1 already exists."
   else
     return 0
@@ -1027,6 +1028,34 @@ checklist() {
 }
 
 
+# settings_menu TITLE DEFAULT TAG ITEM [TAG ITEM...]
+#
+# The settings of something new, with the buttons Change, Create and Back. Sets
+# CHOICE to the selected row and ACTION to "change" or "create". Fails on Back.
+settings_menu() {
+  local title="$1" default="$2" args=() ret
+
+  shift 2
+  while [ $# -gt 0 ] ; do
+    dialog_escape "$2"
+    args+=("$1" "${ESCAPED[@]}")
+    shift 2
+  done
+  CHOICE=$($DIALOG --title "$title"                      \
+                   --ok-label "Change"                   \
+                   --extra-button --extra-label "Create" \
+                   --cancel-label "Back"                 \
+                   --default-item "$default"             \
+                   --menu "" 0 0 0 "${args[@]}")
+  ret=$?
+  case $ret in
+    0) ACTION="change" ;;
+    3) ACTION="create" ;;
+    *) return 1 ;;
+  esac
+}
+
+
 ############################################################
 # Tasks: the commands of one change
 #
@@ -1112,6 +1141,137 @@ self_warning() {
   if [ "${SUDO_USER:-$(logname 2> /dev/null)}" == "$1" ] ; then
     echo "You are logged in as $1."
   fi
+}
+
+
+############################################################
+# Sudo
+#
+# Each user with sudo access gets a file of their own in /etc/sudoers.d. Rules
+# in other files are never changed.
+############################################################
+
+sudo_installed() {
+  command -v sudo > /dev/null && command -v visudo > /dev/null
+}
+
+
+sudo_file() {
+  echo "/etc/sudoers.d/luser-$1"
+}
+
+
+sudo_rule() {
+  echo "$1 ALL=(ALL:ALL) ALL"
+}
+
+
+# Succeed if there is a file for user $1, even if luser didn't write it
+sudo_file_exists() {
+  local file
+
+  file=$(sudo_file "$1")
+  [ -e "$file" ] || [ -L "$file" ]
+}
+
+
+# Succeed if the file of user $1 is exactly what luser writes
+sudo_own_rule() {
+  local file
+
+  file=$(sudo_file "$1")
+  [ -f "$file" ] && [ ! -L "$file" ] &&
+  [ "$(cat -- "$file" 2> /dev/null)" == "$(sudo_rule "$1")" ]
+}
+
+
+# Succeed if sudo lets user $1 run every command as root, by any rule
+sudo_allowed() {
+  LC_ALL=C timeout -k 1 5 sudo -n -l -U "$1" 2> /dev/null < /dev/null |
+    grep -qE '^ +\((ALL|root)( : [^)]*)?\) ([A-Z_]+: )*ALL$'
+}
+
+
+# Set U_SUDO to what the user screen shows
+load_sudo() {
+  if [ "$U_UID" == 0 ] ; then
+    U_SUDO="not needed"
+  elif ! sudo_installed ; then
+    U_SUDO="not available, sudo is not installed"
+  elif ! sudo_allowed "$U_NAME" ; then
+    U_SUDO="no"
+  elif sudo_own_rule "$U_NAME" ; then
+    U_SUDO="yes, with password"
+  else
+    U_SUDO="yes, by another rule"
+  fi
+}
+
+
+# Write the file of user $1. Sudo ignores names with a dot, so it never reads
+# the temporary file.
+sudo_write() {
+  local file temp
+
+  file=$(sudo_file "$1")
+  if sudo_file_exists "$1" && ! sudo_own_rule "$1" ; then
+    echo "$file already exists with other rules."
+    return 1
+  fi
+  mkdir -p -m 750 /etc/sudoers.d &&
+  temp=$(mktemp /etc/sudoers.d/.luser.XXXXXXXXXX) || return
+  if sudo_rule "$1" > "$temp" && chmod 440 "$temp" &&
+     { ! sudo_installed || visudo -c -q -f "$temp" ; } &&
+     mv -fT -- "$temp" "$file" ; then
+    return 0
+  fi
+  rm -f -- "$temp"
+  return 1
+}
+
+
+sudo_allow() {
+  sudo_write "$1" || return
+  if ! sudo_allowed "$1" ; then
+    rm -f -- "$(sudo_file "$1")"
+    echo "Sudo does not use the new rule. Check that /etc/sudoers has no errors and includes /etc/sudoers.d."
+    return 1
+  fi
+}
+
+
+sudo_remove() {
+  rm -f -- "$(sudo_file "$1")"
+}
+
+
+sudo_rename() {
+  sudo_write "$2" && sudo_remove "$1"
+}
+
+
+# Add a task that runs function $1, shown as $2, with the other arguments
+task_add_function() {
+  local name="$1" text="$2"
+
+  shift 2
+  TASK_ARGS+=("$name" "$@")
+  TASK_COUNTS+=($(($# + 1)))
+  TASK_TEXTS+=("$text")
+}
+
+
+# A file that is left from a deleted user would give a new user with the same
+# name access to sudo
+task_add_sudo_cleanup() {
+  if sudo_file_exists "$1" ; then
+    task_add_function sudo_remove "Remove the sudo rule $(sudo_file "$1")" "$1"
+  fi
+}
+
+
+task_add_sudo() {
+  task_add_function sudo_allow "Allow sudo with $(sudo_file "$1")" "$1"
 }
 
 
@@ -1302,56 +1462,165 @@ create_user() {
 }
 
 
+# Print where useradd puts new home directories
+home_base() {
+  local base
+
+  base=$(sed -n 's/^HOME=//p' /etc/default/useradd 2> /dev/null | tail -n 1)
+  [[ "$base" == /* ]] || base="/home"
+  echo "${base%/}"
+}
+
+
 add_user() {
-  local name="" fullname="" home="" shell="/bin/bash" password args note
+  local name="" fullname="" shell="/bin/bash" password
+  local makehome="yes" makegroup="yes" sudo="no" groups=()
 
   while true ; do
-    form " Add a user " \
-         "Leave the home directory blank for /home/<username>, and the passwords blank to allow only SSH keys." \
+    form " Add a user " "Leave the passwords blank to allow only SSH keys." \
          "Username"        "$name"     0 \
          "Full name"       "$fullname" 0 \
-         "Home directory"  "$home"     0 \
          "Shell"           "$shell"    0 \
          "Password"        ""          1 \
          "Repeat password" ""          1 || return
     name="${FIELDS[0]}"
     fullname="${FIELDS[1]}"
-    home="${FIELDS[2]}"
-    shell="${FIELDS[3]}"
-    password="${FIELDS[4]}"
-    if ! check_username "$name" || ! check_fullname "$fullname" ||
-       { [ -n "$home" ] && ! check_home "$home" ; } || ! check_shell "$shell" ; then
+    shell="${FIELDS[2]}"
+    password="${FIELDS[3]}"
+    if ! check_username "$name" shared || ! check_fullname "$fullname" ||
+       ! check_shell "$shell" ; then
       show_error "$ERROR"
       continue
     fi
-    if [ "$password" != "${FIELDS[5]}" ] ; then
+    if [ "$password" != "${FIELDS[4]}" ] ; then
       show_error "Passwords did not match, please enter again."
       continue
     fi
-
-    mapfile -t LIST_TAGS < <(group_names)
-    LIST_ITEMS=()
-    LIST_TICKED=()
-    while checklist " Groups for $name " "" ; do
-      args=(-m -U)
-      [ -n "$fullname" ] && args+=(-c "$fullname")
-      [ -n "$home" ] && args+=(-d "$home")
-      args+=(-s "$shell")
-      [ ${#LIST_TICKED[@]} -gt 0 ] && args+=(-G "$(join_comma "${LIST_TICKED[@]}")")
-      note=$(existing_home_note "${home:-/home/$name}")
-      task_new
-      task_add useradd "${args[@]}" "$name"
-      if [ -n "$password" ] ; then
-        task_add_password "$name" "$password"
-      else
-        note="Password: none, only SSH keys can log in${note:+$'\n'$note}"
-      fi
-      if task_confirm " Create user $name? " "Create" "$note" ; then
-        create_user "$name"
-        return
-      fi
-    done
+    add_user_settings && return
   done
+}
+
+
+# The second step of add_user, which owns the variables. Fails on Back.
+add_user_settings() {
+  local item="Home directory" home taken="" primary hometext grouptext
+  local groupstext sudotext chosen group
+
+  home="$(home_base)/$name"
+  getent group "$name" > /dev/null && taken="yes"
+  while true ; do
+    primary="$name"
+    grouptext="create $name"
+    if [ -n "$taken" ] ; then
+      primary="users"
+      grouptext="use users, a group named $name already exists"
+    elif [ "$makegroup" == "no" ] ; then
+      primary="users"
+      grouptext="don't create, use users"
+    fi
+    hometext="create $home"
+    if [ -e "$home" ] ; then
+      hometext="use $home, it already exists"
+    elif [ "$makehome" == "no" ] ; then
+      hometext="don't create"
+    fi
+    sudotext="no"
+    if ! sudo_installed ; then
+      sudotext="not available, sudo is not installed"
+    elif [ "$sudo" == "yes" ] ; then
+      sudotext="yes, with password"
+    fi
+    chosen=()
+    for group in "${groups[@]}" ; do
+      [ "$group" == "$primary" ] || chosen+=("$group")
+    done
+    groupstext=$(join_comma "${chosen[@]}")
+    groupstext="${groupstext//,/, }"
+
+    settings_menu " New user $name " "$item"        \
+                  "Home directory"    "$hometext"   \
+                  "Default group"     "$grouptext"  \
+                  "Additional groups" "${groupstext:-none}" \
+                  "Sudo"              "$sudotext" || return
+    item="$CHOICE"
+    if [ "$ACTION" == "create" ] ; then
+      confirm_new_user && return
+      continue
+    fi
+    case "$CHOICE" in
+      "Home directory")
+        if [ -e "$home" ] ; then
+          show_error "$(existing_home_note "$home")"
+        elif [ "$makehome" == "yes" ] ; then
+          makehome="no"
+        else
+          makehome="yes"
+        fi ;;
+      "Default group")
+        if [ -n "$taken" ] ; then
+          show_error "A group named $name already exists."
+        elif [ "$makegroup" == "yes" ] ; then
+          makegroup="no"
+        else
+          makegroup="yes"
+        fi ;;
+      "Additional groups")
+        mapfile -t LIST_TAGS < <(group_names | grep -vxF -e "$primary")
+        LIST_ITEMS=()
+        LIST_TICKED=("${chosen[@]}")
+        checklist " Groups for $name " "" && groups=("${LIST_TICKED[@]}") ;;
+      "Sudo")
+        if ! sudo_installed ; then
+          show_error "Sudo is not installed."
+        elif [ "$sudo" == "yes" ] ; then
+          sudo="no"
+        else
+          sudo="yes"
+        fi ;;
+    esac
+  done
+}
+
+
+# Show the summary for the settings of add_user_settings and create the user.
+# Fails if it is declined.
+confirm_new_user() {
+  local args=(-m) notes=() nohome=""
+
+  if [ "$makehome" == "no" ] && [ ! -e "$home" ] ; then
+    args=(-M)
+    nohome="yes"
+  fi
+  if [ "$primary" == "$name" ] ; then
+    args+=(-U)
+  else
+    args+=(-g "$primary")
+  fi
+  [ -n "$fullname" ] && args+=(-c "$fullname")
+  args+=(-s "$shell")
+  [ ${#chosen[@]} -gt 0 ] && args+=(-G "$(join_comma "${chosen[@]}")")
+
+  task_new
+  task_add_sudo_cleanup "$name"
+  task_add useradd "${args[@]}" "$name"
+  if [ -n "$password" ] ; then
+    task_add_password "$name" "$password"
+  elif [ -n "$nohome" ] ; then
+    notes+=("Password: none, and no home directory for SSH keys. The user can't log in.")
+  else
+    notes+=("Password: none, only SSH keys can log in")
+  fi
+  if [ -n "$nohome" ] && [ -n "$password" ] ; then
+    notes+=("SSH keys won't work without a home directory.")
+  fi
+  if [ "$sudo" == "yes" ] && sudo_installed ; then
+    task_add_sudo "$name"
+    [ -n "$password" ] || notes+=("Sudo won't work until the user has a password.")
+  fi
+  [ -e "$home" ] && notes+=("$(existing_home_note "$home")")
+  task_confirm " Create user $name? " "Create" "$(printf '%s\n' "${notes[@]}")" || return
+  create_user "$name"
+  return 0
 }
 
 
@@ -1381,6 +1650,7 @@ add_system_user() {
     [ -n "$fullname" ] && args+=(-c "$fullname")
     [ -n "$home" ] && args+=(-d "$home" -m)
     task_new
+    task_add_sudo_cleanup "$name"
     task_add useradd "${args[@]}" -s "$shell" "$name"
     if task_confirm " Create user $name? " "Create" "$(existing_home_note "$home")" ; then
       create_user "$name"
@@ -1399,6 +1669,7 @@ edit_user() {
     groups="${groups//,/, }"
     keys=$(ssh_keys_summary "$U_NAME")
     ssh_keys_other_file "$U_HOME" && keys="$keys, authorized_keys2"
+    load_sudo
     menu " $U_NAME (UID $U_UID, group $U_GROUP) " "" "$item"  \
          "Details"       "${U_FULLNAME:+$U_FULLNAME, }$U_HOME" \
          "Password"      "$U_PASSWORD"                        \
@@ -1407,6 +1678,7 @@ edit_user() {
          "Primary group" "$U_GROUP"                           \
          "SSH keys"      "$keys"                              \
          "Login"         "$U_LOGIN"                           \
+         "Sudo"          "$U_SUDO"                            \
          "Other info"    "room and phone numbers"             \
          "Delete"        "" || return
     item="$CHOICE"
@@ -1430,6 +1702,8 @@ edit_user() {
         edit_ssh_keys "$U_NAME" ;;
       "Login")
         edit_user_login ;;
+      "Sudo")
+        edit_user_sudo ;;
       "Other info")
         edit_user_info ;;
       "Delete")
@@ -1443,7 +1717,7 @@ edit_user() {
 
 # Sets NEW_NAME to the current name, or the new one if it was changed
 edit_user_details() {
-  local name="$U_NAME" fullname="$U_FULLNAME" home="$U_HOME" args ret
+  local name="$U_NAME" fullname="$U_FULLNAME" home="$U_HOME" args ret note
 
   while true ; do
     NEW_NAME="$U_NAME"
@@ -1493,11 +1767,18 @@ edit_user_details() {
     [ ${#args[@]} -gt 0 ] || return
 
     task_new
+    note=""
+    [ "$name" != "$U_NAME" ] && task_add_sudo_cleanup "$name"
     task_add usermod "${args[@]}" "$U_NAME"
+    if [ "$name" != "$U_NAME" ] && sudo_own_rule "$U_NAME" ; then
+      task_add_function sudo_rename "Move the sudo rule to $(sudo_file "$name")" "$U_NAME" "$name"
+    elif [ "$name" != "$U_NAME" ] && sudo_file_exists "$U_NAME" ; then
+      note="$(sudo_file "$U_NAME") was changed by hand and is not updated."
+    fi
     if [ "$name" != "$U_NAME" ] && [ "$U_GROUP" == "$U_NAME" ] ; then
       task_add groupmod -n "$name" "$U_GROUP"
     fi
-    if task_confirm " Change $U_NAME? " "Change" ; then
+    if task_confirm " Change $U_NAME? " "Change" "$note" ; then
       NEW_NAME="$name"
       task_run
       return
@@ -1671,6 +1952,35 @@ edit_user_login() {
 }
 
 
+edit_user_sudo() {
+  local note="" options=()
+
+  task_new
+  if [ "$U_UID" == 0 ] ; then
+    show_error "$U_NAME doesn't need sudo."
+  elif ! sudo_installed ; then
+    show_error "Sudo is not installed."
+  elif [ "$U_SUDO" == "yes, by another rule" ] ; then
+    show_error "$U_NAME can use sudo by a rule that luser didn't add. Look in /etc/sudoers and /etc/sudoers.d, and at the groups of $U_NAME."
+  elif [ "$U_SUDO" == "no" ] ; then
+    if ! valid_name "$U_NAME" ; then
+      show_error "luser can't write a sudo rule for a user with this name."
+      return
+    fi
+    if [ "$U_PASSWORD" == "none" ] || [ "$U_PASSWORD" == "locked" ] ; then
+      note="Sudo won't work until the user has a password."
+    fi
+    task_add_sudo "$U_NAME"
+    task_confirm " Allow sudo for $U_NAME? " "Allow" "$note" && task_run
+  else
+    note=$(self_warning "$U_NAME")
+    [ -n "$note" ] && options=(--defaultno)
+    task_add_function sudo_remove "Remove the sudo rule $(sudo_file "$U_NAME")" "$U_NAME"
+    task_confirm " Remove sudo from $U_NAME? " "Remove" "$note" "${options[@]}" && task_run
+  fi
+}
+
+
 edit_user_info() {
   local room="$U_ROOM" work="$U_WORKPHONE" phone="$U_HOMEPHONE" other="$U_OTHER" gecos
 
@@ -1716,6 +2026,7 @@ delete_user() {
   while menu " Delete $U_NAME " "$text" "$item" "${rows[@]}" ; do
     item="$CHOICE"
     task_new
+    task_add_sudo_cleanup "$U_NAME"
     if [ "$item" == "Delete home" ] ; then
       task_add userdel -r "$U_NAME"
     else

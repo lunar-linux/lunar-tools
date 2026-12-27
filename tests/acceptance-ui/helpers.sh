@@ -169,7 +169,7 @@ if '--stdout' not in opts:
     broken('dialog called without --stdout: ' + describe())
 
 NEED = {'pick': ('menu', 'radiolist'), 'check': ('checklist',), 'fill': ('form', 'mixedform'),
-        'type': ('inputbox', 'passwordbox'), 'add': ('menu',), 'system': ('menu',), 'yes': ('yesno',), 'no': ('yesno',),
+        'type': ('inputbox', 'passwordbox'), 'add': ('menu',), 'create': ('menu',), 'system': ('menu',), 'yes': ('yesno',), 'no': ('yesno',),
         'escq': ('yesno',)}
 
 n = int(rd(D + '/pos', '0')) + 1
@@ -205,14 +205,14 @@ if action == 'no':
     sys.exit(1)
 if action == 'yes':
     sys.exit(0)
-if action in ('add', 'system'):
-    button = {'add': '--extra-button', 'system': '--help-button'}[action]
+if action in ('add', 'create', 'system'):
+    button = {'add': '--extra-button', 'create': '--extra-button', 'system': '--help-button'}[action]
     if button not in opts or not items:
         broken('no %s button in %s' % (action, describe()))
     tags = [it[0] for it in items]
     tag = opts.get('--default-item', '')
     sys.stdout.write(('HELP ' if action == 'system' else '') + (tag if tag in tags else tags[0]))
-    sys.exit(3 if action == 'add' else 2)
+    sys.exit(2 if action == 'system' else 3)
 if action == 'pick':
     for it in items:
         if it[0].rstrip(' ') == value:
@@ -301,7 +301,7 @@ new_run() {
 new_run
 
 # step TITLE ACTION [VALUE]   TITLE is exact, re:REGEX, or * (anything but Error)
-# Actions: pick TAG | add | system (the buttons of a list) | check "+tag -tag -*" | fill "Label=value"... | type TEXT |
+# Actions: pick TAG | add | create | system (the buttons of a list) | check "+tag -tag -*" | fill "Label=value"... | type TEXT |
 #          ok | yes | no | cancel | esc | escq (Esc, on a yes/no dialog only)
 step() {
   STEP=$((STEP + 1))
@@ -321,6 +321,11 @@ fill() { # fill TITLE Label=value...
   step "$t" fill "$(printf '%s\n' "$@")"
 }
 
+t_new() { printf ' New user %s ' "$1"; }
+new_groups() { # new_groups NAME CHANGES: tick groups on the settings screen
+  step "$(t_new "$1")" pick "Additional groups"
+  step " Groups for $1 " check "$2"
+}
 t_user() { # t_user NAME -> title of the user screen, from the current accounts
   printf ' %s (UID %s, group %s) ' "$1" "$(id -u "$1")" "$(id -gn "$1")"
 }
