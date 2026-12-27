@@ -24,9 +24,15 @@ is() {
   fi
 }
 
+# Every screen has a tmux server of its own. A new server can't start while an
+# old one with the same name is still shutting down.
+SCREEN=0
+tmux() { command tmux -L "screen$SCREEN" "$@" ; }
+
 # start COLUMNS: open the main menu on a new screen of that width
 start() {
   tmux kill-server 2> /dev/null
+  SCREEN=$((SCREEN + 1))
   tmux new-session -d -x $1 -y 24 "bash /src/prog/luser"
   tmux set -g escape-time 0
   waitfor "Select an Option"
